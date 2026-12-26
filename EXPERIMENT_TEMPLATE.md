@@ -1,11 +1,11 @@
 # Experiment report template
 
-Copy this file for each actual simulator or QPU run. Delete this instruction and unused sections; preserve unknowns as `unknown` instead of guessing.
+Copy this file to `experiments/<ID>.md` for each planned or completed simulator or QPU attempt. Preregister with verdict `planned` before execution, then update this same report and its matching row in [EXPERIMENTS.md](EXPERIMENTS.md) after the run. Delete this instruction and replace every prompt sentence (untouched template prompts fail validation), keep every labeled field in its section, use `YYYY-MM-DD` dates, and preserve unavailable post-execution values as `unknown` instead of guessing. Both `- **Field:** value` and `- **Field**: value` bold-label styles and plain or single-backtick vocabulary tokens are accepted.
 
 ## Record
 
 - **ID:**
-- **Date (UTC):**
+- **Date (UTC):** YYYY-MM-DD
 - **Project:**
 - **Project revision / commit:**
 - **Owner or agent contributors:**
@@ -27,13 +27,20 @@ Copy this file for each actual simulator or QPU run. Delete this instruction and
 - **Framework and version:**
 - **Provider, device, and device/calibration date:**
 - **Problem size:** Include qubits, variables, constraints, active space, or other relevant dimensions.
-- **Circuit details:** Depth, gates, shots, and compilation/transpilation details, as applicable.
+- **Circuit details:** Depth, gates, shots (or annealing reads/num_reads), and compilation/transpilation details, as applicable.
 - **Input and evaluation data:** Identify public or synthetic sources and immutable versions/hashes. Do not include sensitive data.
 - **Reproduction command / notebook:**
 
+Metadata rules by execution type and verdict:
+
+- **Physical QPU:** Use semicolon-separated `Provider: <name>; device: <name>; calibration date: <YYYY-MM-DD>` (or `run date: <YYYY-MM-DD>`) or unlabeled values in that same order (`Provider; device; YYYY-MM-DD`). Provider and device must be concrete (not `unknown` or `N/A`); executed runs (`verdict != "planned"`) also require a concrete `YYYY-MM-DD` calibration or run date. Record a positive shot count (`shots`) or annealing read count (`reads` / `num_reads`) in `Circuit details`. Executed runs other than `failed` must record wall-clock time, queue time with time units, and compute/provider cost; `failed` physical QPU runs may record `unknown` timing and cost.
+- **Classical GPU simulation:** Record concrete GPU/hardware details in `Provider, device, and device/calibration date` (for example `Local workstation; NVIDIA RTX 4090 (24 GB); N/A` or `Provider: Local; device: NVIDIA A100 80GB; calibration date: N/A`; not `unknown` or `N/A`).
+- **Ideal or noisy simulator:** May mark `Provider, device, and device/calibration date` as `N/A` or record the host classical hardware.
+- **Preregistration (`planned`):** `Reproduction command / notebook`, unmeasured `Classical baseline` and `Quantum result` table cells, `Results` fields, and `Decision` fields may be `unknown` before execution. Project question, hypothesis, success threshold, preregistered useful thresholds, algorithm/model, and execution type are still required.
+
 ## Baseline and measurements
 
-Run the same problem and evaluation criteria with a strong practical classical baseline. Record its implementation, version, hardware, and tuning budget.
+Run the same problem and evaluation criteria with a strong practical classical baseline. Record its implementation, version, hardware, and tuning budget. `Useful threshold` must always be preregistered (never `unknown`); `Classical baseline` may be `unknown` while `planned` and must be populated once executed. Escape literal pipes inside table cells (for example Dirac notation `\|0\rangle` or `\langle \psi \| H \| \psi \rangle`).
 
 | Metric | Quantum result | Classical baseline | Useful threshold | Notes / uncertainty |
 | --- | --- | --- | --- | --- |
@@ -51,10 +58,11 @@ Run the same problem and evaluation criteria with a strong practical classical b
 - **Artifacts:** Link code, raw results, plots, logs, and relevant project issue/PR/commit.
 - **Limitations:** Include simulator assumptions, hardware noise, missing baselines, data limitations, and reproducibility gaps.
 
+`Artifacts` (and other prose fields) may be written inline or as indented sub-bullets under the field line.
+
 ## Decision
 
-- **Project decision:** Adopt / continue research / defer / stop.
+- **Project decision:** `adopt` / `continue research` / `defer` / `stop` (or `unknown` while `planned`)
 - **Reason:**
 - **What would change the decision:** State a concrete technical or project trigger.
 - **Next step and owner:**
-
