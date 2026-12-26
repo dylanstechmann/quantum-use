@@ -33,7 +33,7 @@ Every report also records the separate execution and task-validity outcomes. A r
 
 ## Structural validation
 
-Run the standard-library validator and its unit test suite from the repository root:
+Run the standard-library validator (Python 3.10+) and its unit test suite from the repository root:
 
 ```sh
 python3 tools/validate_experiments.py --root .
@@ -44,11 +44,11 @@ An explicit `--root` also works when invoking `tools/validate_experiments.py` fr
 
 The validator is read-only and examines only `EXPERIMENTS.md` and `experiments/*.md`. It checks:
 
-- Required template sections, field-to-section placement, bold-label formatting (`- **Field:**` or `- **Field**:`), and rejection of untouched template prompts or placeholder tokens (including backtick-wrapped `` `unknown` `` / `` `N/A` `` where substantive values are required).
+- Required template sections, field-to-section placement, bold-label formatting (`- **Field:**` or `- **Field**:`), and rejection of untouched template prompts, blank `Other project-specific measure` template rows, or placeholder tokens (including backtick-wrapped `` `unknown` `` / `` `N/A` `` where substantive values are required).
 - Canonical `YYYY-MM-DD` dates (`Date (UTC)` and executed physical QPU calibration/run dates) and exact controlled vocabularies for `Verdict`, `Execution type`, and `Project decision` (`adopt`, `continue research`, `defer`, `stop`; plain text or single inline-code backticks).
 - Preregistered thresholds and `planned`-vs-executed requirements (`unknown` allowed for `planned` post-execution fields, concrete baselines and evidence required once executed).
 - Execution-type rules for `physical QPU` (labeled `Provider: ...; device: ...; calibration date: YYYY-MM-DD` or positional `Provider; device; YYYY-MM-DD`, positive `shots` or annealing `reads`/`num_reads`, and timing/queue-time/cost rules with `unknown` timing/cost permitted on `failed` QPU runs) and `classical GPU simulation` (concrete GPU/hardware details).
-- Bidirectional `EXPERIMENTS.md` and `experiments/<ID>.md` consistency, exact index link-label matching (`[<ID>](experiments/<ID>.md)` with optional quoted link titles), and GitHub-compatible relative report links (no backslashes, `%2F`/`%5C`, unencoded spaces, or `../` round-trips).
+- Bidirectional `EXPERIMENTS.md` and `experiments/<ID>.md` consistency, exact index link-label matching (`[<ID>](experiments/<ID>.md)` with optional quoted link titles), and exact-case GitHub-compatible relative report links (no backslashes, `%2F`/`%5C`/`%2E`, `:`, unencoded spaces, non-leading `.` segments, `../` round-trips, or symlinks).
 
 It does not execute experiment code, contact providers, or establish scientific validity, fairness, review authenticity, or quantum advantage.
 

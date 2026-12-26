@@ -37,10 +37,11 @@ Metadata rules by execution type and verdict:
 - **Classical GPU simulation:** Record concrete GPU/hardware details in `Provider, device, and device/calibration date` (for example `Local workstation; NVIDIA RTX 4090 (24 GB); N/A` or `Provider: Local; device: NVIDIA A100 80GB; calibration date: N/A`; not `unknown` or `N/A`).
 - **Ideal or noisy simulator:** May mark `Provider, device, and device/calibration date` as `N/A` or record the host classical hardware.
 - **Preregistration (`planned`):** `Reproduction command / notebook`, unmeasured `Classical baseline` and `Quantum result` table cells, `Results` fields, and `Decision` fields may be `unknown` before execution. Project question, hypothesis, success threshold, preregistered useful thresholds, algorithm/model, and execution type are still required.
+- **`failed` and `inconclusive` runs:** `Execution outcome`, `Limitations`, `Reproduction command / notebook`, `Classical baseline`, and `Decision` fields must be populated; `Task-validity outcome`, `Comparison outcome`, `Artifacts`, and non-QPU-timing `Quantum result` cells may be `unknown`.
 
 ## Baseline and measurements
 
-Run the same problem and evaluation criteria with a strong practical classical baseline. Record its implementation, version, hardware, and tuning budget. `Useful threshold` must always be preregistered (never `unknown`); `Classical baseline` may be `unknown` while `planned` and must be populated once executed. Escape literal pipes inside table cells (for example Dirac notation `\|0\rangle` or `\langle \psi \| H \| \psi \rangle`).
+Run the same problem and evaluation criteria with a strong practical classical baseline. Record its implementation, version, hardware, and tuning budget. `Useful threshold` must always be preregistered (never `unknown`); `Classical baseline` may be `unknown` while `planned` and must be populated once executed. Remove the optional `Other project-specific measure` row if unused rather than leaving it blank. Escape literal pipes inside table cells (for example Dirac notation `\|0\rangle` or `\langle \psi \| H \| \psi \rangle`).
 
 | Metric | Quantum result | Classical baseline | Useful threshold | Notes / uncertainty |
 | --- | --- | --- | --- | --- |

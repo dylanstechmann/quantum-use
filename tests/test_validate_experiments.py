@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import tools.validate_experiments as ve
 from tools.validate_experiments import (
     ExperimentReport,
     FieldValue,
@@ -1248,7 +1250,331 @@ class ValidatorTests(RepositoryTestCase):
         except OSError as error:
             self.skipTest(f"symlinks unavailable: {error}")
         self.index.write_text(index_text(index_row("case-1")), encoding="utf-8")
-        self.assertIn("UNSAFE_REPORT_PATH", self.codes())
+        codes = self.codes()
+        self.assertIn("UNSAFE_REPORT_PATH", codes)
+        self.assertNotIn("REPORT_PATH_ESCAPE", codes)
+
+    def test_unreadable_experiments_dir_symlink_experiments_and_uppercase_md(self):
+        # Uppercase .MD file is ignored consistently across platforms.
+        (self.experiments / "case-1.MD").write_text(report_text("case-1"), encoding="utf-8")
+        self.index.write_text(index_text(index_row("case-1", target="experiments/case-1.MD")), encoding="utf-8")
+        self.assertIn("ORPHAN_INDEX_ROW", self.codes())
+        (self.experiments / "case-1.MD").unlink()
+
+        # Unreadable experiments/ directory must report READ_ERROR (never silent exit 0 or ORPHAN cascades).
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            (self.experiments / "broken.md").write_text("# totally broken\n", encoding="utf-8")
+            self.index.write_text(index_text(), encoding="utf-8")
+            os.chmod(self.experiments, 0o000)
+            try:
+                self.assertEqual(["READ_ERROR"], [issue.code for issue in self.validate()])
+                self.index.write_text(index_text(index_row("broken")), encoding="utf-8")
+                self.assertEqual(["READ_ERROR"], [issue.code for issue in self.validate()])
+            finally:
+                os.chmod(self.experiments, 0o700)
+            (self.experiments / "broken.md").unlink()
+
+        # Symlinked experiments/ directory emits UNSAFE_REPORT_PATH without cascading index errors.
+        real_dir = self.base / "external_experiments"
+        real_dir.mkdir()
+        self.experiments.rmdir()
+        try:
+            self.experiments.symlink_to(real_dir)
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        self.index.write_text(index_text(index_row("case-1")), encoding="utf-8")
+        self.assertEqual(["UNSAFE_REPORT_PATH"], [issue.code for issue in self.validate()])
+
+    def test_formatted_labels_in_qpu_gpu_shots_and_queue(self):
+        labelled_qpu = "Provider: Example; device: Device 1; calibration date: 2026-11-14"
+        # Formatted placeholder bypasses must be rejected on planned physical QPU.
+        for bad_qpu in (
+            "\n  - **Provider:** unknown\n  - **device:** N/A",
+            "`Provider: unknown`; `device: N/A`",
+            "*Provider:* unknown; *device:* N/A",
+            "Provider: **unknown**; device: *N/A*",
+        ):
+            with self.subTest(bad_qpu=bad_qpu):
+                text = report_text(verdict="planned", execution="physical QPU").replace(labelled_qpu, bad_qpu)
+                self.use_report(verdict="planned", execution="physical QPU", text=text)
+                self.assertEqual({"QPU_PROVIDER_REQUIRED", "QPU_DEVICE_REQUIRED"}, self.codes())
+
+        # Valid formatted executed physical QPU labels, shots, and queue time must pass.
+        for good_qpu in (
+            "\n  - **Provider:** Example\n  - **device:** Device 1\n  - **calibration date:** 2026-11-14",
+            "\n  - **Provider**: Example\n  - **device**: Device 1\n  - **calibration date**: 2026-11-14",
+            "`Provider`: Example; `device`: Device 1; `calibration date`: 2026-11-14",
+            "*Provider:* Example; *device:* Device 1; *calibration date:* 2026-11-14",
+        ):
+            with self.subTest(good_qpu=good_qpu):
+                text = (
+                    report_text(verdict="helpful-in-project", execution="physical QPU")
+                    .replace(labelled_qpu, good_qpu)
+                    .replace("shots: 1024", "**Shots:** 1024")
+                    .replace("1.0 s; queue: 2.0 s", "1.0 s; **queue:** 2.0 s")
+                )
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=text)
+                self.assertValid()
+
+        bold_before = (
+            report_text(verdict="helpful-in-project", execution="physical QPU")
+            .replace("shots: 1024", "**1024** shots")
+            .replace("1.0 s; queue: 2.0 s", "3.0 s; **2.0 s** queue time")
+        )
+        self.use_report(verdict="helpful-in-project", execution="physical QPU", text=bold_before)
+        self.assertValid()
+
+        # Formatted GPU placeholder bypass must be rejected.
+        bad_gpu = report_text(verdict="planned", execution="classical GPU simulation").replace(
+            "Local workstation; NVIDIA RTX 4090 (24 GB); N/A",
+            "\n  - **Provider:** Local\n  - **device:** N/A",
+        )
+        self.use_report(verdict="planned", execution="classical GPU simulation", text=bad_gpu)
+        self.assertEqual(["GPU_HARDWARE_REQUIRED"], [issue.code for issue in self.validate()])
+
+    def test_regex_patterns_are_linear_on_large_non_matching_inputs(self):
+        cases = (
+            ("queue", lambda: ve._QUEUE_AFTER_PATTERN.search("queue" + " " * 20000 + "x")),
+            ("shots", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots" + " " * 20000 + "x")),
+            ("section", lambda: ve._SECTION_PATTERN.match("## a" + " " * 10000 + "##" + " " * 10000 + "x")),
+        )
+        for label, fn in cases:
+            with self.subTest(pattern=label):
+                t0 = time.perf_counter()
+                fn()
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.25, f"{label} pattern took {elapsed:.3f}s")
+
+    def test_multi_label_gpu_hardware_and_unknown_label_placeholders(self):
+        base = report_text(verdict="planned", execution="classical GPU simulation")
+        old = "- **Provider, device, and device/calibration date:** Local workstation; NVIDIA RTX 4090 (24 GB); N/A"
+        for good_hw in (
+            "Provider: Local; hardware: Ubuntu workstation; GPU: NVIDIA RTX 4090 (24 GB)",
+            "Hardware: Local workstation; GPU: NVIDIA A100 80GB; calibration date: N/A",
+            "Processor: AMD EPYC 9654; GPU: NVIDIA H100 80GB",
+            "Provider: Local; GPU: NVIDIA RTX 4090; hardware: Ubuntu 24.04",
+        ):
+            with self.subTest(good_hw=good_hw):
+                self.use_report(
+                    verdict="planned",
+                    execution="classical GPU simulation",
+                    text=base.replace(old, f"- **Provider, device, and device/calibration date:** {good_hw}"),
+                )
+                self.assertValid()
+
+        for bad_hw in (
+            "Supplier: Local; card: N/A",
+            "Provider: Local; hardware: Ubuntu; GPU: N/A",
+            "GPU: RTX 4090; GPU: A100",
+        ):
+            with self.subTest(bad_hw=bad_hw):
+                self.use_report(
+                    verdict="planned",
+                    execution="classical GPU simulation",
+                    text=base.replace(old, f"- **Provider, device, and device/calibration date:** {bad_hw}"),
+                )
+                self.assertEqual(["GPU_HARDWARE_REQUIRED"], [issue.code for issue in self.validate()])
+
+    def test_qpu_shots_reads_and_queue_timing_regressions(self):
+        base = report_text(verdict="helpful-in-project", execution="physical QPU")
+        old_circuit = "- **Circuit details:** Depth 4; two-qubit gates; shots: 1024"
+        for bad_circuit in (
+            "Qubit 1 read-out error mitigation; depth 12",
+            "Circuit reads 4 ancilla qubits; depth 12",
+            "Step 1 reads the syndrome; depth 12",
+            "Version 2 read from JSON; depth 12",
+            "Sampler reads 100 constraints from QUBO",
+            "Depth 4; one-shot 1-qubit readout",
+        ):
+            with self.subTest(bad_circuit=bad_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {bad_circuit}"),
+                )
+                self.assertEqual(["QPU_SHOTS_REQUIRED"], [issue.code for issue in self.validate()])
+
+        for good_circuit in (
+            "Depth 4; shots (per circuit): 4096",
+            "Depth 4; shots: ~1024",
+            "QUBO; reads: 500",
+        ):
+            with self.subTest(good_circuit=good_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {good_circuit}"),
+                )
+                self.assertValid()
+
+        old_row = "| Wall-clock time (include queue time) | 1.0 s; queue: 2.0 s | 1.0 s | <= 1.0 s | Synthetic timing |"
+        for bad_queue in (
+            "10 s queue time (unknown)",
+            "10 s queue time was unknown",
+            "10 s queue time - unknown",
+            "10 s queue time — N/A",
+            "10 s total; Submitted to queue 3 times",
+        ):
+            with self.subTest(bad_queue=bad_queue):
+                new_row = f"| Wall-clock time (include queue time) | {bad_queue} | 1.0 s | <= 1.0 s | Synthetic timing |"
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_row, new_row),
+                )
+                self.assertEqual(["QPU_QUEUE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        for good_queue in (
+            "12 s; queue: 10-15 s",
+            "12 s; queue: 10–15 s",
+            "12 s; queue: 10 ± 2 s",
+            "12 s; queue: 10 +/- 2 s",
+            "12 s; queue: 1m30s",
+            "12 s; queue: 2h15m",
+            "12 s; queue: ≤ 1 s",
+            "12 s; queue: 1e3 ms",
+            "12 s (queue time was 2.0 s)",
+            "12 s; queue time (median): 2.0 s",
+        ):
+            with self.subTest(good_queue=good_queue):
+                new_row = f"| Wall-clock time (include queue time) | {good_queue} | 1.0 s | <= 1.0 s | Synthetic timing |"
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_row, new_row),
+                )
+                self.assertValid()
+
+    def test_cross_platform_link_edge_cases_and_symlink_loop_link(self):
+        self.use_report()
+        for bad_target in (
+            "experiments/%2e/case-1.md",
+            "%2e/experiments/case-1.md",
+            "./experiments/./case-1.md",
+            "%43:experiments/case-1.md",
+            "experiments/case-1.md:$DATA",
+        ):
+            with self.subTest(bad_target=bad_target):
+                self.index.write_text(index_text(index_row("case-1", target=bad_target)), encoding="utf-8")
+                self.assertEqual(["INVALID_REPORT_LINK"], [issue.code for issue in self.validate()])
+
+        # Exact-case link check catches case mismatches regardless of host filesystem case sensitivity.
+        report, _ = parse_report(self.experiments / "case-1.md", display_path="experiments/case-1.md")
+        wrong_case_entry = IndexEntry("case-1", "Project", "Q", "ideal simulator", "planned", "experiments/CASE-1.md", 5)
+        self.assertEqual(
+            ["INDEX_LINK_MISMATCH"],
+            [issue.code for issue in validate_index(self.index, [wrong_case_entry], [report], self.root)],
+        )
+
+        # Index link pointing to a symlink loop returns UNSAFE_REPORT_PATH, not REPORT_PATH_ESCAPE.
+        loop = self.experiments / "loop.md"
+        try:
+            loop.symlink_to("loop.md")
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        self.index.write_text(index_text(index_row("case-1", target="experiments/loop.md")), encoding="utf-8")
+        codes = self.codes()
+        self.assertIn("UNSAFE_REPORT_PATH", codes)
+        self.assertNotIn("REPORT_PATH_ESCAPE", codes)
+
+    def test_simulator_placeholders_blank_other_metric_positional_qpu_and_invalid_verdict(self):
+        # Ideal/noisy simulators reject non-N/A placeholder tokens on executed runs.
+        for execution in ("ideal simulator", "noisy simulator"):
+            for bad_val in ("TBD", "TODO", "<provider>", "—", "-", "unknown"):
+                with self.subTest(execution=execution, bad_val=bad_val):
+                    text = report_text(verdict="helpful-in-project", execution=execution).replace(
+                        "- **Provider, device, and device/calibration date:** N/A",
+                        f"- **Provider, device, and device/calibration date:** {bad_val}",
+                    )
+                    self.use_report(verdict="helpful-in-project", execution=execution, text=text)
+                    self.assertEqual(["MISSING_FIELD"], [issue.code for issue in self.validate()])
+
+        # Untouched blank 'Other project-specific measure' row fails with TEMPLATE_PLACEHOLDER; omitting it passes.
+        blank_other = report_text(verdict="helpful-in-project").replace(
+            "| Other project-specific measure | measured | baseline | threshold | Synthetic note |",
+            "| Other project-specific measure | | | | |",
+        )
+        self.use_report(verdict="helpful-in-project", text=blank_other)
+        self.assertEqual(["TEMPLATE_PLACEHOLDER"], [issue.code for issue in self.validate()])
+
+        omitted_other = "\n".join(
+            line for line in report_text(verdict="helpful-in-project").splitlines()
+            if not line.startswith("| Other project-specific measure")
+        ) + "\n"
+        self.use_report(verdict="helpful-in-project", text=omitted_other)
+        self.assertValid()
+
+        # Positional QPU values containing ': ' or trailing 4th metadata still parse cleanly.
+        labelled = "Provider: Example; device: Device 1; calibration date: 2026-11-14"
+        for pos_qpu in (
+            "IBM Quantum; Heron r2: 156q; 2026-11-14",
+            "IBM Quantum; ibm_torino; 2026-11-14; backend version: 1.0.2",
+        ):
+            with self.subTest(pos_qpu=pos_qpu):
+                text = report_text(verdict="helpful-in-project", execution="physical QPU").replace(labelled, pos_qpu)
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=text)
+                self.assertValid()
+
+        # Invalid or blank Verdict must not emit misleading "while planned" diagnostics.
+        bad_verdict = (
+            report_text(verdict="planned")
+            .replace("- **Verdict:** planned", "- **Verdict:** completed")
+            .replace("- **Project decision:** continue research", "- **Project decision:** N/A")
+        )
+        self.use_report(verdict="planned", text=bad_verdict)
+        issues = self.validate()
+        self.assertIn("INVALID_VERDICT", {issue.code for issue in issues})
+        self.assertFalse(any("while planned" in issue.message for issue in issues))
+
+    def test_commonmark_6space_fence_4space_pipe_bom_back_to_back_headers_and_exports(self):
+        # 6-space indented code block inside a multiline field must NOT open an unclosed fence.
+        six_space = report_text().replace(
+            "- **Why quantum is a candidate:** Synthetic rationale for the candidate approach.",
+            "- **Why quantum is a candidate:** Synthetic rationale.\n\n      ```markdown\n      example",
+        )
+        self.use_report(text=six_space)
+        self.assertValid()
+
+        # 4-space indented pipe lines are CommonMark indented code blocks, not malformed tables.
+        four_space_report = report_text().replace(
+            "| Metric | Quantum result |",
+            "    | Indented | Code | Row |\n\n| Metric | Quantum result |",
+        )
+        self.write_report("case-1", four_space_report)
+        self.index.write_text(index_text(index_row("case-1")) + "\n    | Foo | Bar |\n", encoding="utf-8")
+        self.assertValid()
+
+        # UTF-8 BOM on line 1 parses cleanly in both report and index.
+        self.write_report("case-1", "\ufeff" + report_text().removeprefix("# Synthetic test report\n\n"))
+        self.index.write_text("\ufeff" + index_text(index_row("case-1")).removeprefix("# Experiment index\n\n"), encoding="utf-8")
+        self.assertValid()
+
+        # Back-to-back identical headers emit missing-separator INVALID_*_ROW alongside DUPLICATE_*.
+        hdr = "| Metric | Quantum result | Classical baseline | Useful threshold | Notes / uncertainty |"
+        back_to_back = report_text().replace(hdr, f"{hdr}\n{hdr}")
+        self.use_report(text=back_to_back)
+        codes = self.codes()
+        self.assertIn("DUPLICATE_METRIC_TABLE", codes)
+        self.assertIn("INVALID_METRIC_ROW", codes)
+
+        # Public API __all__ and blank scalar / Results fields.
+        self.assertTrue(hasattr(ve, "__all__"))
+        for sym in ve.__all__:
+            self.assertTrue(hasattr(ve, sym), f"missing exported symbol {sym}")
+
+        for blank_line in (
+            "- **Verdict:**",
+            "- **Execution type:**",
+            "- **Date (UTC):**",
+            "- **ID:**",
+            "- **Execution outcome:**",
+            "- **Artifacts:**",
+        ):
+            with self.subTest(blank_line=blank_line):
+                prefix = blank_line
+                lines = [prefix if line.startswith(prefix) else line for line in report_text().splitlines()]
+                self.use_report(text="\n".join(lines) + "\n")
+                self.assertIn("MISSING_FIELD", self.codes())
 
     def test_diagnostics_are_sorted_by_structured_key_deterministic_and_read_only(self):
         # Create issues on single-digit AND double-digit line numbers in the same file
@@ -1327,6 +1653,13 @@ class CliTests(RepositoryTestCase):
     def test_main_uses_explicit_root_without_changing_working_directory(self):
         self.use_report()
         self.assertEqual(0, main(["--root", str(self.root)]))
+
+    def test_default_root_from_outside_repository(self):
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        result = self.run_cli(cwd=elsewhere)
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        self.assertEqual("", result.stdout)
 
 
 if __name__ == "__main__":
