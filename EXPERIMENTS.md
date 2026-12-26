@@ -6,5 +6,12 @@ No quantum simulator or QPU experiments have been recorded yet. The initial loca
 | --- | --- | --- | --- | --- | --- |
 | — | — | No experiment runs recorded | — | — | — |
 
-For a new attempt, copy [EXPERIMENT_TEMPLATE.md](EXPERIMENT_TEMPLATE.md) to `experiments/<ID>.md`, assign a stable ID, and add a row here. Keep failed, negative, and inconclusive results in the index.
+For a new attempt, copy [EXPERIMENT_TEMPLATE.md](EXPERIMENT_TEMPLATE.md) to `experiments/<ID>.md`, assign a stable ID matching the filename stem, record `Date (UTC)` as `YYYY-MM-DD`, preregister it with verdict `planned`, and add exactly one matching row here. Each report needs its own row with matching `ID`, `Project`, `Execution`, `Verdict`, a substantive `Question`, and a GitHub-compatible local Markdown link `[<ID>](experiments/<ID>.md)` whose link label exactly matches the `ID` column (optional quoted Markdown link titles such as `[<ID>](experiments/<ID>.md "Title")` are allowed; backslashes, percent-encoded path separators `%2F`/`%5C`, unencoded spaces, external URLs, and `../` path segments are rejected).
 
+Remove the em-dash placeholder row when adding the first report; it is valid only for an empty ledger. Update the same report and index row after execution, and keep failed, negative, and inconclusive results in the index.
+
+Validate the ledger structure and cross-file consistency without running any experiment code:
+
+```sh
+python3 tools/validate_experiments.py --root .
+```

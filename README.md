@@ -25,11 +25,32 @@ Every report also records the separate execution and task-validity outcomes. A r
 
 ## Workflow
 
-1. Copy [the experiment template](EXPERIMENT_TEMPLATE.md) to `experiments/<ID>.md` and add an entry to [the experiment index](EXPERIMENTS.md).
-2. State the project question, baseline, evaluation data, metrics, and success threshold before running anything.
-3. Start with a simulator to validate the implementation. Label its type and classical hardware clearly.
-4. Run on physical quantum hardware only when that run answers a defined question; record provider, device, calibration or run date, shots, queue time, and all charges.
-5. Record the outcome, limitations, artifacts, and a concrete decision about whether the project should adopt the method.
+1. Copy [the experiment template](EXPERIMENT_TEMPLATE.md) to `experiments/<ID>.md`, preregister it with verdict `planned`, and add exactly one matching entry to [the experiment index](EXPERIMENTS.md).
+2. State the project question, current classical method, evaluation data, metrics, and preregistered useful thresholds before running anything. While `planned`, post-execution fields (`Decision` section, `Reproduction command / notebook`, `Results`, and unmeasured `Classical baseline` / `Quantum result` cells) may be recorded as `unknown`.
+3. Start with a simulator to validate the implementation. For `classical GPU simulation`, record concrete GPU/hardware details in `Provider, device, and device/calibration date`; `ideal simulator` and `noisy simulator` runs may record `N/A` or host hardware there.
+4. Run on physical quantum hardware only when that run answers a defined question; record concrete provider and device, a `YYYY-MM-DD` calibration or run date on executed runs, positive `shots` (or annealing `reads` / `num_reads`), wall-clock time, queue time with time units, and all charges (`failed` physical QPU runs may record `unknown` timing and cost).
+5. Update the same report and its matching index row with the outcome, limitations, artifacts, and a concrete `Project decision` (`adopt`, `continue research`, `defer`, or `stop`).
+
+## Structural validation
+
+Run the standard-library validator (Python 3.10+) and its unit test suite from the repository root:
+
+```sh
+python3 tools/validate_experiments.py --root .
+python3 -m unittest discover -s tests -v
+```
+
+An explicit `--root` also works when invoking `tools/validate_experiments.py` from outside the repository. Exit status 0 means the ledger passed; 1 reports deterministic validation diagnostics; argparse usage errors return 2.
+
+The validator is read-only and examines only `EXPERIMENTS.md` and `experiments/*.md`. It checks:
+
+- Required template sections, field-to-section placement, bold-label formatting (`- **Field:**` or `- **Field**:`), and rejection of untouched template prompts, blank `Other project-specific measure` template rows, or placeholder tokens (including backtick-wrapped `` `unknown` `` / `` `N/A` `` where substantive values are required).
+- Canonical `YYYY-MM-DD` dates (`Date (UTC)` and executed physical QPU calibration/run dates) and exact controlled vocabularies for `Verdict`, `Execution type`, and `Project decision` (`adopt`, `continue research`, `defer`, `stop`; plain text or single inline-code backticks).
+- Preregistered thresholds and `planned`-vs-executed requirements (`unknown` allowed for `planned` post-execution fields, concrete baselines and evidence required once executed).
+- Execution-type rules for `physical QPU` (labeled `Provider: ...; device: ...; calibration date: YYYY-MM-DD` or positional `Provider; device; YYYY-MM-DD`, positive `shots` or annealing `reads`/`num_reads`, and timing/queue-time/cost rules with `unknown` timing/cost permitted on `failed` QPU runs) and `classical GPU simulation` (concrete GPU/hardware details).
+- Bidirectional `EXPERIMENTS.md` and `experiments/<ID>.md` consistency, exact index link-label matching (`[<ID>](experiments/<ID>.md)` with optional quoted link titles), and exact-case GitHub-compatible relative report links (no backslashes, `%2F`/`%5C`/`%2E`, `:`, unencoded spaces, non-leading `.` segments, `../` round-trips, or symlinks).
+
+It does not execute experiment code, contact providers, or establish scientific validity, fairness, review authenticity, or quantum advantage.
 
 ## Credentials and attribution
 
@@ -40,4 +61,3 @@ Identify whether code, analysis, and interpretation were owner-run, agent-assist
 ## Initial state
 
 The [initial inventory](reviews/2026-10-10-initial-inventory.md) found no quantum-computing integrations or simulator/QPU runs in the local project workspace. Candidate ideas are listed separately in [CANDIDATES.md](CANDIDATES.md); they are not experiment results.
-
