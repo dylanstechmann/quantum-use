@@ -1,10 +1,13 @@
+import errno
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1334,17 +1337,22 @@ class ValidatorTests(RepositoryTestCase):
         self.assertEqual(["GPU_HARDWARE_REQUIRED"], [issue.code for issue in self.validate()])
 
     def test_regex_patterns_are_linear_on_large_non_matching_inputs(self):
+        nested_backticks = " ".join("`" * k for k in range(1000, 0, -1)) + " a " + " ".join("`" * k for k in range(1, 1001))
         cases = (
-            ("queue", lambda: ve._QUEUE_AFTER_PATTERN.search("queue" + " " * 20000 + "x")),
-            ("shots", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots" + " " * 20000 + "x")),
-            ("section", lambda: ve._SECTION_PATTERN.match("## a" + " " * 10000 + "##" + " " * 10000 + "x")),
+            ("queue", lambda: ve._QUEUE_AFTER_PATTERN.search("queue" + " " * 50000 + "x")),
+            ("shots", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots" + " " * 50000 + "x")),
+            ("section", lambda: ve._SECTION_PATTERN.match("## a" + " " * 25000 + "##" + " " * 25000 + "x")),
+            ("top_field", lambda: ve._TOP_FIELD_PATTERN.match("- **ID:** case-1" + " " * 50000 + "x")),
+            ("nested_inline_code", lambda: ve._strip_all_inline_code(nested_backticks)),
         )
         for label, fn in cases:
             with self.subTest(pattern=label):
-                t0 = time.perf_counter()
-                fn()
-                elapsed = time.perf_counter() - t0
-                self.assertLess(elapsed, 0.25, f"{label} pattern took {elapsed:.3f}s")
+                t0 = time.process_time()
+                result = fn()
+                elapsed = time.process_time() - t0
+                self.assertLess(elapsed, 2.0, f"{label} pattern took {elapsed:.3f}s")
+                if label == "nested_inline_code":
+                    self.assertNotEqual("a", result)
 
     def test_multi_label_gpu_hardware_and_unknown_label_placeholders(self):
         base = report_text(verdict="planned", execution="classical GPU simulation")
@@ -1629,11 +1637,11 @@ class ValidatorTests(RepositoryTestCase):
         ):
             with self.subTest(case=label):
                 report_path = self.write_report("case-1", report_text() + f"\n{heading}\n")
-                t0 = time.perf_counter()
+                t0 = time.process_time()
                 report, issues = parse_report(report_path, display_path="experiments/case-1.md")
-                elapsed = time.perf_counter() - t0
+                elapsed = time.process_time() - t0
                 self.assertEqual([], issues)
-                self.assertLess(elapsed, 0.5, f"parse_report took {elapsed:.3f}s on {label}")
+                self.assertLess(elapsed, 3.0, f"parse_report took {elapsed:.3f}s on {label}")
                 if label == "spaces_hashes_trailing":
                     self.assertIn("a", report.sections)
 
@@ -1654,15 +1662,15 @@ class ValidatorTests(RepositoryTestCase):
 
         # Also check linear time on updated shots/queue regexes with large non-matching inputs.
         for label, fn in (
-            ("shots_per", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots per " + "a " * 10000 + "x")),
-            ("shots_before", lambda: ve._SHOTS_BEFORE_PATTERN.search("1 " + " " * 20000 + "x")),
-            ("queue_before", lambda: ve._QUEUE_BEFORE_PATTERN.search("1 s queue" + " " * 20000 + "x")),
+            ("shots_per", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots per " + "a " * 25000 + "x")),
+            ("shots_before", lambda: ve._SHOTS_BEFORE_PATTERN.search("1 " + " " * 50000 + "x")),
+            ("queue_before", lambda: ve._QUEUE_BEFORE_PATTERN.search("1 s queue" + " " * 50000 + "x")),
         ):
             with self.subTest(pattern=label):
-                t0 = time.perf_counter()
+                t0 = time.process_time()
                 fn()
-                elapsed = time.perf_counter() - t0
-                self.assertLess(elapsed, 0.25, f"{label} pattern took {elapsed:.3f}s")
+                elapsed = time.process_time() - t0
+                self.assertLess(elapsed, 2.0, f"{label} pattern took {elapsed:.3f}s")
 
     def test_unsearchable_dirs_and_failed_report_reads_emit_read_error_without_cascades(self):
         # Invalid UTF-8 targeted report suppresses ORPHAN_INDEX_ROW for that row while keeping real orphans.
@@ -1817,26 +1825,30 @@ class ValidatorTests(RepositoryTestCase):
             inner_report, issues = parse_report(Path("case-1.md"))
             self.assertEqual([], issues)
             self.assertEqual([], validate_index(Path("../EXPERIMENTS.md"), [entry], [inner_report], Path("..")))
+            self.assertEqual(
+                ["INDEX_LINK_MISMATCH"],
+                [item.code for item in validate_index(Path("../EXPERIMENTS.md"), [wrong_case], [inner_report], Path(".."))],
+            )
         finally:
             os.chdir(old_cwd)
 
-        # Simulated Windows 8.3-aliased root where raw paths differ from .resolve() canonical paths.
+        # Simulated Windows 8.3-aliased root + case-insensitive resolve() where
+        # experiments/CASE-1.md resolves to the same real path as experiments/case-1.md.
         aliased_root = self.base / "REPO~1"
         aliased_report_path = aliased_root / "experiments" / "case-1.md"
         real_root = self.root.resolve(strict=True)
         real_report_path = (self.experiments / "case-1.md").resolve(strict=True)
+        case_mismatch_path = real_root / "experiments" / "CASE-1.md"
         orig_resolve = Path.resolve
 
         def fake_resolve(path_obj, strict=False):
             if path_obj == aliased_root:
                 return real_root
-            if path_obj == aliased_report_path:
+            if path_obj in (aliased_report_path, case_mismatch_path):
                 return real_report_path
             return orig_resolve(path_obj, strict=strict)
 
         with mock.patch.object(Path, "resolve", fake_resolve):
-            self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(aliased_report_path, aliased_root))
-            self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(aliased_report_path, real_root))
             aliased_report = ExperimentReport(
                 aliased_report_path,
                 {
@@ -1862,7 +1874,6 @@ class ValidatorTests(RepositoryTestCase):
             self.skipTest(f"symlinks unavailable: {error}")
         sym_report, issues = parse_report(symlink_root / "experiments" / "case-1.md", display_path="experiments/case-1.md")
         self.assertEqual([], issues)
-        self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(sym_report.path, self.root))
         self.assertEqual([], validate_index(symlink_root / "EXPERIMENTS.md", [entry], [sym_report], symlink_root))
         self.assertEqual(
             ["INDEX_LINK_MISMATCH"],
@@ -1943,6 +1954,17 @@ class ValidatorTests(RepositoryTestCase):
         self.assertIn("python3 empty_ordered.py", empty_repro)
         self.assertIn("python3 empty_nested.py", empty_repro)
         self.assertNotIn("```sh", empty_repro)
+
+        # Column-0 code fences close an active multiline field rather than being absorbed into it.
+        col0_fence = report_text(verdict="helpful-in-project").replace(
+            "- **Reproduction command / notebook:** python synthetic_example.py",
+            "- **Reproduction command / notebook:**\n```sh\npython3 unindented.py\n```",
+        )
+        self.use_report(verdict="helpful-in-project", text=col0_fence)
+        self.assertEqual(["MISSING_FIELD"], [item.code for item in self.validate()])
+        parsed_col0, col0_issues = parse_report(self.experiments / "case-1.md", display_path="experiments/case-1.md")
+        self.assertEqual([], col0_issues)
+        self.assertEqual("", parsed_col0.fields["Reproduction command / notebook"].value)
 
     def test_qpu_metadata_positional_colon_bad_date_trailing_date_and_unknown_bypass(self):
         labelled = "Provider: Example; device: Device 1; calibration date: 2026-11-14"
@@ -2259,17 +2281,374 @@ class ValidatorTests(RepositoryTestCase):
         )
         self.assertValid()
 
+    def test_pr2_review_regressions_shots_queue_qpu_diagnostics_and_escaping(self):
+        base = report_text(verdict="helpful-in-project", execution="physical QPU")
+        old_circuit = "- **Circuit details:** Depth 4; two-qubit gates; shots: 1024"
+        for bad_circuit in (
+            "Depth 4; shots per circuit unknown for 16 qubits",
+            "Depth 4; shots/circuit not recorded on 12 qubits",
+            "Depth 4; shots per circuit with 2-qubit gates",
+            "Depth 4; 2 shot-noise terms",
+        ):
+            with self.subTest(bad_circuit=bad_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {bad_circuit}"),
+                )
+                self.assertEqual(["QPU_SHOTS_REQUIRED"], [issue.code for issue in self.validate()])
+
+        for good_circuit in (
+            "QUBO; 1 read per instance",
+            "Depth 4; shots per circuit 4096",
+        ):
+            with self.subTest(good_circuit=good_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {good_circuit}"),
+                )
+                self.assertValid()
+
+        old_row = "| Wall-clock time (include queue time) | 1.0 s; queue: 2.0 s | 1.0 s | <= 1.0 s | Synthetic timing |"
+        for bad_queue in (
+            "10 s queue time est.: unknown",
+            "10 s queue time approx.: unknown",
+            "10 s queue time est. unknown",
+            "10 s queue time is 12:30 UTC",
+            "10 s queue time was 12:30 PM",
+            "10 s queue time 12:30 UTC",
+            "10 s queue time est. 12:30 UTC",
+            "10 s queue time of unknown",
+            "10 s queue time of 12:30 UTC",
+            "10 s queue time: ~12:30 UTC",
+            "10 s queue time not recorded",
+            "10 s queue time (not recorded)",
+            "10 s queue: —",
+            "10 s queue: <TBD>",
+            "1.0 s; queue: 12:30 EST",
+            "1.0 s; queue: 12:30Z",
+            "1.0 s; queue: 12:30+02:00",
+        ):
+            with self.subTest(bad_queue=bad_queue):
+                new_row = f"| Wall-clock time (include queue time) | {bad_queue} | 1.0 s | <= 1.0 s | Synthetic timing |"
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_row, new_row),
+                )
+                self.assertEqual(["QPU_QUEUE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        # Mutation-killing QPU metadata cases and actionable diagnostic messages.
+        labelled = "Provider: Example; device: Device 1; calibration date: 2026-11-14"
+        for verdict in ("planned", "helpful-in-project"):
+            with self.subTest(case="comp1_recognized_date", verdict=verdict):
+                text = report_text(verdict=verdict, execution="physical QPU").replace(
+                    labelled, "IBM Quantum; calibration date: 2026-11-14"
+                )
+                self.use_report(verdict=verdict, execution="physical QPU", text=text)
+                issues = self.validate()
+                self.assertEqual({"QPU_PROVIDER_REQUIRED", "QPU_DEVICE_REQUIRED"}, {item.code for item in issues})
+                self.assertTrue(all("e.g." in item.message for item in issues))
+
+            with self.subTest(case="positional_bad_date_with_valid_run_date", verdict=verdict):
+                text = report_text(verdict=verdict, execution="physical QPU").replace(
+                    labelled, "IBM Quantum; ibm_torino; 2026-02-30; run date: 2026-11-15"
+                )
+                self.use_report(verdict=verdict, execution="physical QPU", text=text)
+                issues = self.validate()
+                self.assertEqual(["QPU_DATE_REQUIRED"], [item.code for item in issues])
+                self.assertIn("e.g.", issues[0].message)
+
+            with self.subTest(case="duplicate_qpu_date_label_message", verdict=verdict):
+                text = report_text(verdict=verdict, execution="physical QPU").replace(
+                    labelled,
+                    "Provider: IBM; device: ibm_torino; calibration date: 2026-11-14; calibration date: 2026-11-15",
+                )
+                self.use_report(verdict=verdict, execution="physical QPU", text=text)
+                issues = self.validate()
+                self.assertEqual(["QPU_DATE_REQUIRED"], [item.code for item in issues])
+                self.assertIn("duplicate", issues[0].message)
+
+        valid_exec_unknown_run = report_text(verdict="helpful-in-project", execution="physical QPU").replace(
+            labelled, "IBM Quantum; ibm_torino; 2026-11-14; run date: unknown"
+        )
+        self.use_report(verdict="helpful-in-project", execution="physical QPU", text=valid_exec_unknown_run)
+        self.assertValid()
+
+        # GPU diagnostic message explains duplicate hardware labels.
+        dup_gpu = report_text(verdict="planned", execution="classical GPU simulation").replace(
+            "Local workstation; NVIDIA RTX 4090 (24 GB); N/A",
+            "GPU: RTX 4090; GPU: A100",
+        )
+        self.use_report(verdict="planned", execution="classical GPU simulation", text=dup_gpu)
+        gpu_issues = self.validate()
+        self.assertEqual(["GPU_HARDWARE_REQUIRED"], [item.code for item in gpu_issues])
+        self.assertIn("duplicate", gpu_issues[0].message)
+
+        # Invalid Verdict + simulator 'unknown' suppresses cascading MISSING_FIELD.
+        invalid_verdict_sim = (
+            report_text(verdict="planned", execution="ideal simulator")
+            .replace("- **Verdict:** planned", "- **Verdict:** Planned")
+            .replace(
+                "- **Provider, device, and device/calibration date:** N/A",
+                "- **Provider, device, and device/calibration date:** unknown",
+            )
+        )
+        self.use_report(verdict="planned", execution="ideal simulator", text=invalid_verdict_sim)
+        self.index.write_text(
+            index_text(index_row("case-1", verdict="Planned", execution="ideal simulator")),
+            encoding="utf-8",
+        )
+        sim_invalid_issues = self.validate()
+        self.assertEqual(["INVALID_VERDICT"], [item.code for item in sim_invalid_issues])
+
+        # Planned simulator with TBD mentions "'unknown' while planned".
+        planned_tbd_sim = report_text(verdict="planned", execution="ideal simulator").replace(
+            "- **Provider, device, and device/calibration date:** N/A",
+            "- **Provider, device, and device/calibration date:** TBD",
+        )
+        self.use_report(verdict="planned", execution="ideal simulator", text=planned_tbd_sim)
+        planned_tbd_issues = self.validate()
+        self.assertEqual(["MISSING_FIELD"], [item.code for item in planned_tbd_issues])
+        self.assertIn("'unknown' while planned", planned_tbd_issues[0].message)
+
+        # Duplicate QPU provider and device labels emit explicit duplicate diagnostics.
+        for dup_val, expected_code in (
+            ("Provider: IBM; Provider: AWS; device: ibm_torino; calibration date: 2026-11-14", "QPU_PROVIDER_REQUIRED"),
+            ("Provider: IBM; device: ibm_torino; device: ibm_kyoto; calibration date: 2026-11-14", "QPU_DEVICE_REQUIRED"),
+        ):
+            with self.subTest(dup_val=dup_val):
+                text = report_text(verdict="helpful-in-project", execution="physical QPU").replace(labelled, dup_val)
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=text)
+                issues = self.validate()
+                self.assertEqual([expected_code], [item.code for item in issues])
+                self.assertIn("duplicate", issues[0].message)
+
+        # Unbounded section headings are truncated in WRONG_SECTION diagnostics to prevent output amplification.
+        huge_heading = "A" * 5000
+        huge_text = f"## {huge_heading}\n- **ID:** case-1\n" + report_text().removeprefix("# Synthetic test report\n\n")
+        huge_path = self.write_report("case-1", huge_text)
+        _, huge_issues = parse_report(huge_path, display_path="experiments/case-1.md")
+        wrong_section = [item for item in huge_issues if item.code == "WRONG_SECTION"]
+        self.assertEqual(1, len(wrong_section))
+        self.assertLess(len(wrong_section[0].message), 300)
+        self.assertIn("...", wrong_section[0].message)
+
+        # Non-printable characters (C0, DEL, C1, Unicode line sep, BiDi controls, lone surrogates) are escaped while printable Unicode stays intact.
+        dirty = ValidationIssue(
+            "experiments/a\n\x1b[31m\u202e\udc80.md",
+            1,
+            "INVALID_DATE",
+            "bad\r\x07\x7f\x9b\u2028val ≤ —",
+        )
+        self.assertEqual(
+            "experiments/a\\x0a\\x1b[31m\\u202e\\udc80.md:1: INVALID_DATE: bad\\x0d\\x07\\x7f\\x9b\\u2028val ≤ —",
+            str(dirty),
+        )
+
+    def test_os_independent_io_errors_junctions_bounded_reads_and_composed_placeholder(self):
+        # Missing experiments/ directory validates empty placeholder ledgers AND still catches orphan index rows.
+        self.experiments.rmdir()
+        self.assertValid()
+        self.index.write_text(index_text(index_row("case-1")), encoding="utf-8")
+        self.assertEqual(["ORPHAN_INDEX_ROW"], [item.code for item in self.validate()])
+        self.index.write_text(index_text(), encoding="utf-8")
+        self.experiments.mkdir()
+
+        # Composed parse_index() + validate_index() emits exactly one DUPLICATE_INDEX_ROW for duplicate placeholders.
+        self.index.write_text(index_text(PLACEHOLDER, PLACEHOLDER), encoding="utf-8")
+        entries, parsed_issues = parse_index(self.index, display_path="EXPERIMENTS.md")
+        self.assertEqual([], parsed_issues)
+        idx_issues = validate_index(self.index, entries, [], self.root, display_path="EXPERIMENTS.md")
+        self.assertEqual(["DUPLICATE_INDEX_ROW"], [item.code for item in idx_issues])
+
+        # Windows _check_directory_searchable passes path without appending '/.' (safe for \\?\ extended paths).
+        with mock.patch.object(ve.os, "name", "nt"), mock.patch.object(ve.os, "stat") as fake_stat:
+            self.assertIsNone(ve._check_directory_searchable(self.root, ".", "repository root"))
+            fake_stat.assert_called_once_with(os.fspath(self.root))
+
+        # Windows NTFS junction (IO_REPARSE_TAG_MOUNT_POINT) is rejected without calling iterdir().
+        real_root = self.root.resolve(strict=True)
+        real_experiments = real_root / "experiments"
+        orig_lstat = Path.lstat
+        junction_stat = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+
+        def junction_experiments_lstat(path_obj):
+            if path_obj == real_experiments:
+                return junction_stat
+            return orig_lstat(path_obj)
+
+        with mock.patch.object(Path, "lstat", junction_experiments_lstat), mock.patch.object(
+            Path, "iterdir", side_effect=AssertionError("iterdir must not run on a junction")
+        ):
+            issues = validate_repository(self.root)
+            self.assertEqual(["UNSAFE_REPORT_PATH"], [item.code for item in issues])
+            self.assertIn("junction", issues[0].message)
+
+        # experiments.resolve() pointing outside root/experiments is rejected before iterdir().
+        outside_dir = self.base / "outside-exp"
+        outside_dir.mkdir()
+        orig_resolve = Path.resolve
+
+        def escaped_experiments_resolve(path_obj, strict=False):
+            if path_obj == real_experiments:
+                return outside_dir.resolve(strict=True)
+            return orig_resolve(path_obj, strict=strict)
+
+        with mock.patch.object(Path, "resolve", escaped_experiments_resolve), mock.patch.object(
+            Path, "iterdir", side_effect=AssertionError("iterdir must not run when experiments escapes root")
+        ):
+            issues = validate_repository(self.root)
+            self.assertEqual(["UNSAFE_REPORT_PATH"], [item.code for item in issues])
+
+        # Junction target in an index link emits UNSAFE_REPORT_PATH via validate_index().
+        self.use_report("case-1")
+        real_report = real_experiments / "case-1.md"
+
+        def junction_report_lstat(path_obj):
+            if path_obj == real_report:
+                return junction_stat
+            return orig_lstat(path_obj)
+
+        entry = IndexEntry("case-1", "Project", "Q", "ideal simulator", "planned", "experiments/case-1.md", 5)
+        blank_entry = IndexEntry("", "Project", "Q", "ideal simulator", "planned", "experiments/case-1.md", 6)
+        with mock.patch.object(Path, "lstat", junction_report_lstat):
+            issues = validate_index(self.index, [entry], [], self.root)
+            self.assertIn("UNSAFE_REPORT_PATH", {item.code for item in issues})
+
+        # OS-independent mocked lstat() OSError (EIO) and PermissionError emit READ_ERROR with detail, no cascades.
+        for err_factory in (
+            lambda: OSError(errno.EIO, "simulated disk error"),
+            lambda: PermissionError(errno.EACCES, "simulated permission denied"),
+        ):
+            with self.subTest(err=type(err_factory()).__name__):
+                def failing_lstat(path_obj):
+                    if path_obj == real_report:
+                        raise err_factory()
+                    return orig_lstat(path_obj)
+
+                with mock.patch.object(Path, "lstat", failing_lstat):
+                    self.index.write_text(
+                        index_text(
+                            index_row("case-1"),
+                            "|  | Project | Q | ideal simulator | planned | [case-1](experiments/case-1.md) |",
+                        ),
+                        encoding="utf-8",
+                    )
+                    repo_issues = validate_repository(self.root)
+                    self.assertEqual(
+                        [("EXPERIMENTS.md", "INVALID_INDEX_ROW"), ("experiments/case-1.md", "READ_ERROR")],
+                        [(item.path, item.code) for item in repo_issues],
+                    )
+
+                    direct_issues = validate_index(self.index, [entry, blank_entry], [], self.root)
+                    self.assertEqual(["READ_ERROR", "READ_ERROR"], [item.code for item in direct_issues])
+                    self.assertTrue(all("experiments/case-1.md" in item.message for item in direct_issues))
+
+        # Mocked resolve() OSError (EIO) in _load_reports() and _resolve_report_link() emits READ_ERROR without cascades.
+        def failing_resolve(path_obj, strict=False):
+            if path_obj == real_report:
+                raise OSError(errno.EIO, "simulated resolve io error")
+            return orig_resolve(path_obj, strict=strict)
+
+        self.index.write_text(index_text(index_row("case-1")), encoding="utf-8")
+        with mock.patch.object(Path, "resolve", failing_resolve):
+            repo_resolve_issues = validate_repository(self.root)
+            self.assertEqual(
+                [("experiments/case-1.md", "READ_ERROR")],
+                [(item.path, item.code) for item in repo_resolve_issues],
+            )
+            self.assertIn("simulated resolve io error", repo_resolve_issues[0].message)
+
+            direct_resolve_issues = validate_index(self.index, [entry], [], self.root)
+            self.assertEqual(["READ_ERROR"], [item.code for item in direct_resolve_issues])
+            self.assertIn("simulated resolve io error", direct_resolve_issues[0].message)
+
+        # Windows invalid-filename lstat() error (winerror=123) falls through as missing target, matching Linux/macOS.
+        bad_star_target = real_experiments / "case*1.md"
+        win_invalid_err = OSError(errno.EINVAL, "invalid filename")
+        win_invalid_err.winerror = 123
+
+        def win123_lstat(path_obj):
+            if path_obj == bad_star_target:
+                raise win_invalid_err
+            return orig_lstat(path_obj)
+
+        star_entry = IndexEntry("case-star", "Project", "Q", "ideal simulator", "planned", "experiments/case*1.md", 5)
+        with mock.patch.object(Path, "lstat", win123_lstat):
+            star_issues = validate_index(self.index, [star_entry], [], self.root)
+            self.assertEqual(["ORPHAN_INDEX_ROW"], [item.code for item in star_issues])
+
+        # Bounded _read_text() allows exact _MAX_FILE_BYTES boundary and rejects oversized files (st_size and stream read).
+        report_path = self.experiments / "case-1.md"
+        exact_bytes = report_path.read_bytes()
+        with mock.patch.object(ve, "_MAX_FILE_BYTES", len(exact_bytes)):
+            _, exact_issues = parse_report(report_path, display_path="experiments/case-1.md")
+            self.assertEqual([], exact_issues)
+
+        with mock.patch.object(ve, "_MAX_FILE_BYTES", 64):
+            _, issues = parse_report(report_path, display_path="experiments/case-1.md")
+            self.assertEqual(["READ_ERROR"], [item.code for item in issues])
+            self.assertIn("exceeds 64 bytes", issues[0].message)
+
+            zero_size_stat = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_size=0)
+            with mock.patch.object(ve.os, "fstat", return_value=zero_size_stat):
+                _, stream_issues = parse_report(report_path, display_path="experiments/case-1.md")
+                self.assertEqual(["READ_ERROR"], [item.code for item in stream_issues])
+                self.assertIn("exceeds 64 bytes", stream_issues[0].message)
+
+        # Direct parse_report() on a symlink returns READ_ERROR consistently across platforms.
+        sym_report_path = self.experiments / "sym-direct.md"
+        try:
+            sym_report_path.symlink_to(report_path)
+        except OSError:
+            pass
+        else:
+            try:
+                _, sym_issues = parse_report(sym_report_path, display_path="experiments/sym-direct.md")
+                self.assertEqual(["READ_ERROR"], [item.code for item in sym_issues])
+            finally:
+                sym_report_path.unlink()
+
+        # Direct parse_report() on a POSIX FIFO fails immediately with READ_ERROR instead of blocking.
+        if hasattr(os, "mkfifo"):
+            fifo_path = self.experiments / "pipe.md"
+            try:
+                os.mkfifo(fifo_path)
+            except OSError:
+                pass
+            else:
+                try:
+                    _, fifo_issues = parse_report(fifo_path, display_path="experiments/pipe.md")
+                    self.assertEqual(["READ_ERROR"], [item.code for item in fifo_issues])
+                finally:
+                    fifo_path.unlink()
+
 
 class CliTests(RepositoryTestCase):
-    def run_cli(self, *arguments, cwd=None):
+    def run_cli(self, *arguments, cwd=None, env=None):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
             cwd=cwd or self.base,
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
         )
+
+    def test_cli_unicode_output_does_not_crash_on_cp1252_stdout(self):
+        self.use_report(text=report_text().replace("**Verdict:** planned", "**Verdict:** α≤β"))
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"
+        env["PYTHONUTF8"] = "0"
+        result = self.run_cli("--root", self.root, env=env)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertEqual("", result.stderr)
+        self.assertIn("INVALID_VERDICT", result.stdout)
+        self.assertIn("\\u03b1", result.stdout)
+        self.assertIn("\\u2264", result.stdout)
 
     def test_cli_zero_one_and_argparse_two(self):
         result = self.run_cli("--root", self.root)

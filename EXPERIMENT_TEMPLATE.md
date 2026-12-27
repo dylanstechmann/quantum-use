@@ -59,7 +59,7 @@ Run the same problem and evaluation criteria with a strong practical classical b
 - **Artifacts:** Link code, raw results, plots, logs, and relevant project issue/PR/commit.
 - **Limitations:** Include simulator assumptions, hardware noise, missing baselines, data limitations, and reproducibility gaps.
 
-`Artifacts` (and other prose fields) may be written inline or as indented sub-bullets under the field line. Per-experiment scripts, raw logs, plots, and data may be stored under `experiments/<ID>/` (the validator inspects only direct `experiments/*.md` files, so `experiments/<ID>/` subdirectories are safe).
+`Artifacts` (and other prose/command fields such as `Reproduction command / notebook`) may be written inline, as indented sub-bullets, or as indented fenced code blocks (indent at least 2 spaces under the field or sub-bullet; column-0 code fences close the field). Per-experiment scripts, raw logs, plots, and data may be stored under `experiments/<ID>/` (the validator inspects only direct `experiments/*.md` files, so `experiments/<ID>/` subdirectories are safe).
 
 ## Decision
 

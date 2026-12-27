@@ -33,7 +33,7 @@ Every report also records the separate execution and task-validity outcomes. A r
 
 ## Structural validation
 
-Run the standard-library validator (Python 3.10+) and its unit test suite from the repository root:
+Run the standard-library validator (Python 3.10+; use `python` or `py -3` on Windows) and its unit test suite from the repository root:
 
 ```sh
 python3 tools/validate_experiments.py --root .
