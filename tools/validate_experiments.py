@@ -9,6 +9,7 @@ authenticity, or quantum advantage.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import stat
 import sys
@@ -269,11 +270,11 @@ _TEMPLATE_PROMPTS: dict[str, frozenset[str]] = {
 }
 
 _SECTION_PATTERN = re.compile(r"^ {0,3}##[ \t]+(.*)$")
-_TRAILING_ATX_HASHES_PATTERN = re.compile(r"[ \t]+#+$")
 _TOP_FIELD_PATTERN = re.compile(
     r"^-[ \t]+\*\*(?P<name>[^*:]+?)(?::\*\*|\*\*[ \t]*:)(?:[ \t]*(?P<value>.*?))?[ \t]*$"
 )
 _LIST_ITEM_PREFIX_PATTERN = re.compile(r"^(?:[-*+]|\d+[.)])[ \t]+")
+_LIST_ITEM_MARKER_PATTERN = re.compile(r"^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)")
 _EMPTY_LIST_MARKER_PATTERN = re.compile(r"^(?:[*+]|\d+[.)])$")
 _BACKTICK_FENCE_PATTERN = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,})[^`]*$")
 _TILDE_FENCE_PATTERN = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>~{3,}).*$")
@@ -320,6 +321,7 @@ _GPU_SECONDARY_HARDWARE_LABELS = frozenset({
     "hardware",
     "processor",
 })
+_GPU_HARDWARE_LABELS = _GPU_PRIMARY_DEVICE_LABELS | _GPU_SECONDARY_HARDWARE_LABELS
 _GPU_EXTRA_DEVICE_LABELS = (_GPU_PRIMARY_DEVICE_LABELS - _QPU_DEVICE_LABELS) | _GPU_SECONDARY_HARDWARE_LABELS
 _QPU_RECOGNIZED_LABELS = _QPU_PROVIDER_LABELS | _QPU_DEVICE_LABELS | _QPU_DATE_LABELS
 _GPU_RECOGNIZED_LABELS = _QPU_RECOGNIZED_LABELS | _GPU_EXTRA_DEVICE_LABELS
@@ -336,7 +338,12 @@ _NUM_BEFORE = r"(?<![0-9A-Za-z_.,+-])"
 _INT_AFTER = r"(?![0-9A-Za-z_]|[.,][0-9])"
 _SHOT_FLEX_UNIT = r"(?:num_shots|num_reads|(?:shots?|reads?)[ \t]+count|shots)"
 _SHOT_COLON_UNIT = r"(?:reads|shot|read)"
-_SHOT_QUALIFIER = r"(?:(?:[ \t]+per[ \t]+|/)[A-Za-z][A-Za-z0-9_-]*|[ \t]*\([^()\n]{1,40}\))?"
+_SHOT_QUALIFIER = (
+    r"(?:"
+    r"(?:[ \t]+per[ \t]+|/)[A-Za-z][A-Za-z0-9_-]*(?:[ \t]+[A-Za-z][A-Za-z0-9_-]*){0,3}"
+    r"|[ \t]*\([^()\n]{1,40}\)"
+    r")?"
+)
 _SHOT_APPROX = r"(?:(?:~|≈|<=?|>=?|≤|≥)[ \t]*)?"
 _SHOTS_AFTER_PLURAL_PATTERN = re.compile(
     rf"\b{_SHOT_FLEX_UNIT}{_SHOT_QUALIFIER}(?:[ \t]*[:=][ \t]*|[ \t]+){_SHOT_APPROX}{_NUM_BEFORE}{_POS_INT}{_INT_AFTER}",
@@ -348,29 +355,57 @@ _SHOTS_AFTER_SINGULAR_PATTERN = re.compile(
 )
 _SHOTS_BEFORE_PATTERN = re.compile(
     rf"{_NUM_BEFORE}{_POS_INT}{_INT_AFTER}(?:[ \t]+|-)"
-    r"(?:num_shots|num_reads|shots?|reads?(?!-out\b)(?![ \t]+(?:the|a|an|from|in|into|of|to|out)\b))\b",
+    r"(?:"
+    r"num_shots|num_reads|shots?(?!-)"
+    r"|reads(?!-)(?![ \t]+(?:the|a|an|from|in|into|of|to|out)\b)"
+    r"|read(?!-)(?=[ \t]*(?:$|[^A-Za-z0-9_ \t])|[ \t]+(?:per|total|each)\b)"
+    r")\b",
     re.IGNORECASE,
 )
 
-_TIME_SCALAR = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:[eE]\+?[0-9]+)?"
+_TIME_SCALAR = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 _TIME_RANGE = rf"{_TIME_SCALAR}(?:[ \t]*(?:[-–]|±|\+/-)[ \t]*{_TIME_SCALAR})?"
 _TIME_UNIT = r"(?:ns|us|µs|μs|ms|secs?|seconds?|s|mins?|minutes?|m|hrs?|hours?|h|days?|d)(?![A-Za-z0-9_])"
 _TIME_UNIT_COMPACT = r"(?:hrs?|hours?|h|mins?|minutes?|m|secs?|seconds?|s|ms|us|µs|μs|ns|days?|d)"
 _COMPOUND_DURATION = rf"[0-9]+(?:\.[0-9]+)?{_TIME_UNIT_COMPACT}(?:[ \t]*[0-9]+(?:\.[0-9]+)?{_TIME_UNIT_COMPACT}){{1,2}}(?![A-Za-z0-9_])"
-_CLOCK_DURATION = r"[0-9]{1,2}:[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?(?![0-9A-Za-z_:-]|\.[0-9])"
+_CLOCK_CORE = r"[0-9]{1,2}:[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?"
+_WALL_CLOCK_SUFFIX = (
+    rf"(?:[ \t]*(?:[-–]|to)[ \t]*{_CLOCK_CORE})?"
+    r"[ \t]*(?:"
+    r"(?:\([ \t]*)?(?:a\.?m\.?|p\.?m\.?|utc|gmt|est(?!\.)|edt|et|cst|cdt|ct|mst|mdt|mt|pst|pdt|pt|cet|cest|bst|ist|jst)(?![A-Za-z0-9_])"
+    r"|z(?![A-Za-z0-9_-])"
+    r"|[+-][0-2][0-9](?::?[0-5][0-9])?(?![0-9A-Za-z_])"
+    r")"
+)
+_CLOCK_DURATION = (
+    rf"{_CLOCK_CORE}"
+    rf"(?![0-9A-Za-z_:-]|\.[0-9]|{_WALL_CLOCK_SUFFIX})"
+)
 _DURATION = rf"(?:(?:~|≈|<=?|>=?|≤|≥)[ \t]*)?{_NUM_BEFORE}(?:{_CLOCK_DURATION}|{_COMPOUND_DURATION}|{_TIME_RANGE}[ \t]*{_TIME_UNIT})"
 _QUEUE_WORD_AFTER = r"(?:queue(?:[ \t]+(?:wait(?:[ \t]+time)?|delay|time))?|queued(?:[ \t]+(?:time|for))?|queue?ing(?:[ \t]+time)?)"
 _QUEUE_WORD_BEFORE = r"(?:queue(?:[ \t]+(?:wait(?:[ \t]+time)?|delay|time))?|queued(?:[ \t]+time)?|queue?ing(?:[ \t]+time)?)"
-_QUEUE_QUALIFIER = r"(?:[ \t]*\([^()\n]{1,30}\))?"
-_QUEUE_SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+(?:was|is)[ \t]+|[ \t]+)"
+_QUEUE_STAT_WORD = r"(?:median|mean|avg|average|min|max|p50|p90|p95|p99|total|est\.?|estimated|approx\.?)"
+_QUEUE_QUALIFIER = rf"(?:[ \t]*\([^()\n]{{1,30}}\)|[ \t]+{_QUEUE_STAT_WORD})?"
+_QUEUE_QUALIFIER_INNER = rf"(?:\([^()\n]{{1,30}}\)|{_QUEUE_STAT_WORD}\b)"
+_QUEUE_SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+(?:was|is|of)[ \t]+|[ \t]+)"
 _QUEUE_AFTER_PATTERN = re.compile(
     rf"\b{_QUEUE_WORD_AFTER}{_QUEUE_QUALIFIER}{_QUEUE_SEP}{_DURATION}",
     re.IGNORECASE,
 )
+_QUEUE_MISSING_TERM = (
+    r"(?:"
+    r"unknown|n/a|na|tbd|todo|none|excluded|omitted|unavailable|missing"
+    r"|not[ \t]+(?:recorded|measured|available|included|reported|tracked|captured|logged|known|applicable|provided)"
+    r")"
+)
 _QUEUE_BEFORE_PATTERN = re.compile(
     rf"{_DURATION}[ \t]+(?:in[ \t]+(?:the[ \t]+)?)?{_QUEUE_WORD_BEFORE}\b"
     r"(?![ \t]*(?:(?:wait(?:[ \t]+time)?|delay|time)\b[ \t]*)?"
-    r"(?:[:=]|(?:(?:is|was)[ \t]+|[-–—][ \t]+)?(?:\([ \t]*)?(?:unknown|n/a|na|tbd|todo|none|not|excluded|omitted|unavailable|missing)\b))",
+    r"(?:"
+    rf"\([ \t]*{_QUEUE_MISSING_TERM}[ \t]*\)"
+    rf"|(?:{_QUEUE_QUALIFIER_INNER}[ \t]*)?[:=][ \t]*(?:\([ \t]*{_QUEUE_MISSING_TERM}[ \t]*\)|{_QUEUE_MISSING_TERM}\b|—|–|-|<|{_CLOCK_CORE}{_WALL_CLOCK_SUFFIX})"
+    rf"|(?:{_QUEUE_QUALIFIER_INNER}[ \t]+)?(?:(?:is|was)[ \t]+|[-–—][ \t]+)?{_QUEUE_MISSING_TERM}\b"
+    r"))",
     re.IGNORECASE,
 )
 
@@ -760,6 +795,33 @@ def _flush_metric_block(
     return metric_header_seen
 
 
+def _strip_trailing_atx_hashes(heading: str) -> str:
+    """Strip an optional CommonMark closing '#' sequence in linear time."""
+    stripped = heading.strip()
+    if not stripped:
+        return ""
+    without_hashes = stripped.rstrip("#")
+    if without_hashes != stripped and without_hashes and without_hashes[-1] in (" ", "\t"):
+        return without_hashes.rstrip(" \t").strip()
+    return stripped
+
+
+def _list_item_content_indent(line: str, leading: int, marker_match: re.Match[str]) -> int:
+    raw_marker = marker_match.group(0).rstrip(" \t")
+    marker_end_col = len(line[: leading + len(raw_marker)].expandtabs(4))
+    content_col = len(line[: leading + len(marker_match.group(0))].expandtabs(4))
+    if content_col == marker_end_col or content_col - marker_end_col > 4:
+        return marker_end_col + 1
+    return content_col
+
+
+def _top_field_content_indent(line: str) -> int:
+    marker_match = _LIST_ITEM_PREFIX_PATTERN.match(line)
+    if marker_match is None:
+        return 2
+    return _list_item_content_indent(line, 0, marker_match)
+
+
 def parse_report(path, display_path=None):
     """Return the parsed report and non-fatal Markdown parsing issues."""
     path = Path(path)
@@ -775,7 +837,7 @@ def parse_report(path, display_path=None):
 
     current_section: str | None = None
     active_field: str | None = None
-    active_field_indent = 2
+    container_indents: list[int] = []
     metric_header_seen = False
     metric_names: set[str] = set()
     table_block: list[tuple[int, tuple[str, ...] | None]] = []
@@ -785,6 +847,11 @@ def parse_report(path, display_path=None):
     fence_len = 0
     fence_in_active_field = False
     fence_max_close_indent = 3
+
+    def close_active_field():
+        nonlocal active_field
+        active_field = None
+        container_indents.clear()
 
     def flush_table():
         nonlocal metric_header_seen
@@ -816,21 +883,24 @@ def parse_report(path, display_path=None):
         fence_open = _match_fence_open(line)
         if fence_open is not None:
             cand_char, cand_len, indent_width = fence_open
-            if active_field is not None and active_field_indent <= indent_width <= active_field_indent + 3:
+            if active_field is not None and container_indents and indent_width >= container_indents[0]:
+                while len(container_indents) > 1 and indent_width < container_indents[-1]:
+                    container_indents.pop()
+                active_indent = container_indents[-1]
+                if active_indent <= indent_width <= active_indent + 3:
+                    flush_table()
+                    in_fence = True
+                    fence_char = cand_char
+                    fence_len = cand_len
+                    fence_in_active_field = True
+                    fence_max_close_indent = active_indent + 3
+                    continue
+            elif indent_width <= 3:
                 flush_table()
                 in_fence = True
                 fence_char = cand_char
                 fence_len = cand_len
-                fence_in_active_field = True
-                fence_max_close_indent = active_field_indent + 3
-                continue
-            if indent_width <= 3:
-                flush_table()
-                in_fence = True
-                fence_char = cand_char
-                fence_len = cand_len
-                active_field = None
-                active_field_indent = 2
+                close_active_field()
                 fence_in_active_field = False
                 fence_max_close_indent = 3
                 continue
@@ -838,18 +908,15 @@ def parse_report(path, display_path=None):
         if current_section == "Baseline and measurements":
             cells, is_candidate = _parse_table_row(line)
             if is_candidate:
-                active_field = None
-                active_field_indent = 2
+                close_active_field()
                 table_block.append((line_number, cells))
                 continue
             flush_table()
 
         section_match = _SECTION_PATTERN.match(line)
         if section_match:
-            active_field = None
-            active_field_indent = 2
-            raw_heading = section_match.group(1).strip()
-            name = _TRAILING_ATX_HASHES_PATTERN.sub("", raw_heading).strip()
+            close_active_field()
+            name = _strip_trailing_atx_hashes(section_match.group(1))
             if not name or set(name) == {"#"}:
                 continue
             if name in sections:
@@ -877,36 +944,37 @@ def parse_report(path, display_path=None):
                     )
                 if name in raw_fields:
                     issues.append(_issue(display, line_number, "DUPLICATE_FIELD", f"duplicate field {name!r}"))
-                    active_field = None
-                    active_field_indent = 2
+                    close_active_field()
                 else:
                     parts = [value] if value else []
                     raw_fields[name] = (line_number, parts)
-                    active_field = name if name in _MULTILINE_FIELDS else None
-                    active_field_indent = 2
+                    if name in _MULTILINE_FIELDS:
+                        active_field = name
+                        container_indents = [_top_field_content_indent(line)]
+                    else:
+                        close_active_field()
             else:
                 # Non-schema top-level bold bullet: allowed prose, terminates any open schema field.
-                active_field = None
-                active_field_indent = 2
+                close_active_field()
             continue
 
         if not line.strip():
             continue
 
-        if line.startswith(("  ", "\t")):
-            if active_field is not None:
-                leading = len(line) - len(line.lstrip(" \t"))
-                indent_width = len(line[:leading].expandtabs(4))
-                stripped = line.strip()
-                sub_bullet = _LIST_ITEM_PREFIX_PATTERN.match(stripped)
-                if sub_bullet and indent_width <= active_field_indent + 3:
-                    active_field_indent = indent_width + len(sub_bullet.group(0))
-                raw_fields[active_field][1].append(stripped)
+        leading = len(line) - len(line.lstrip(" \t"))
+        indent_width = len(line[:leading].expandtabs(4))
+        if active_field is not None and container_indents and indent_width >= container_indents[0]:
+            while len(container_indents) > 1 and indent_width < container_indents[-1]:
+                container_indents.pop()
+            stripped = line.strip()
+            sub_bullet = _LIST_ITEM_MARKER_PATTERN.match(stripped)
+            if sub_bullet and indent_width <= container_indents[-1] + 3:
+                container_indents.append(_list_item_content_indent(line, leading, sub_bullet))
+            raw_fields[active_field][1].append(stripped)
             continue
 
-        # Any other non-continuation line (unindented or single-space indented) closes active field.
-        active_field = None
-        active_field_indent = 2
+        # Any other non-continuation line (unindented or shallower than field indent) closes active field.
+        close_active_field()
 
     flush_table()
 
@@ -1107,10 +1175,13 @@ def _metrics(report: ExperimentReport) -> dict[str, MetricRow]:
 
 
 def _split_metadata_components(value: str) -> list[str]:
-    unwrapped = _unwrap_inline_code(value)
+    unwrapped = _strip_all_inline_code(value)
     lines = unwrapped.splitlines()
     if len(lines) <= 1:
-        return [component.strip() for component in unwrapped.split(";")]
+        cleaned = unwrapped.strip()
+        if cleaned.endswith(";") and not cleaned.endswith(";;"):
+            cleaned = cleaned[:-1].strip()
+        return [component.strip() for component in cleaned.split(";")]
     components: list[str] = []
     for raw_line in lines:
         cleaned = _strip_bullet_line(raw_line)
@@ -1128,7 +1199,7 @@ def _extract_label(
     known_labels: frozenset[str],
     allow_unknown_with_space: bool,
 ) -> tuple[str, str] | None:
-    normalized = _unwrap_inline_code(component)
+    normalized = _strip_all_inline_code(component)
     match = _FORMATTED_LABEL_PATTERN.match(normalized)
     if not match:
         return None
@@ -1148,50 +1219,69 @@ def _extract_label(
     label = " ".join(raw_label.lower().split())
     if label in known_labels:
         return label, val
-    if allow_unknown_with_space and (bool(sep_ws) or not val):
+    if allow_unknown_with_space and (bool(sep_ws) or not val or _is_missing_value(val)):
         return label, val
     return None
+
+
+def _collect_labeled_dates(
+    parsed_labels: list[tuple[str, str] | None],
+) -> tuple[list[str], bool]:
+    cal_dates: list[str] = []
+    seen_date_labels: set[str] = set()
+    duplicate_date_label = False
+    for item in parsed_labels:
+        if item is None or item[0] not in _QPU_DATE_LABELS:
+            continue
+        label, val = item
+        if label in seen_date_labels:
+            duplicate_date_label = True
+        else:
+            seen_date_labels.add(label)
+            cal_dates.append(val)
+    return cal_dates, duplicate_date_label
 
 
 def _parse_qpu_metadata(value: str) -> tuple[str, str, tuple[str, ...], bool]:
     """Parse labeled or positional provider, device, and calibration/run dates.
 
-    If any component uses a recognized label or 'label: value' prefix (with
-    whitespace after ':'), labeled mode is enforced so unrecognized labels
-    cannot silently fall back to positional fields — except when component 0
-    is unlabeled, no recognized QPU label is present, and component 2 is a
-    valid ISO date or 'unknown' (preserving positional strings such as
-    'IBM Quantum; Heron r2: 156q; 2026-11-14'). Duplicate identical labels
-    invalidate that component; distinct date labels are preserved.
+    When any recognized provider/device label is present or component 0 is
+    labeled (or component 1 is a recognized label), labeled mode is enforced
+    so unrecognized labels cannot silently fall back to positional fields.
+    Otherwise positional 'Provider; device; [date]' parsing is preserved
+    (including colon device names like 'IBM Quantum; Heron r2: 156q' and
+    trailing recognized date labels like 'calibration date: 2026-11-14'),
+    while rejecting placeholder values behind a colon label in the device slot
+    (such as 'IBM Quantum; hardware: unknown; 2026-11-14').
     """
     components = _split_metadata_components(value)
     parsed_labels: list[tuple[str, str] | None] = []
+    has_provider_or_device_label = False
     any_labeled = False
-    any_recognized = False
 
     for component in components:
         extracted = _extract_label(component, _QPU_RECOGNIZED_LABELS, allow_unknown_with_space=True)
         if extracted is not None:
             any_labeled = True
-            if extracted[0] in _QPU_RECOGNIZED_LABELS:
-                any_recognized = True
+            if extracted[0] in _QPU_PROVIDER_LABELS or extracted[0] in _QPU_DEVICE_LABELS:
+                has_provider_or_device_label = True
         parsed_labels.append(extracted)
 
-    if any_labeled and not any_recognized:
-        comp0_unlabeled = bool(components) and parsed_labels[0] is None
-        comp2_is_date = len(components) >= 3 and (
-            _is_valid_iso_date(components[2]) or _is_unknown_value(components[2])
-        )
-        if comp0_unlabeled and comp2_is_date:
-            any_labeled = False
+    comp0_unlabeled = bool(components) and parsed_labels[0] is None
+    comp1_is_recognized = (
+        len(components) >= 2
+        and parsed_labels[1] is not None
+        and parsed_labels[1][0] in _QPU_RECOGNIZED_LABELS
+    )
+    use_positional = (
+        not any_labeled
+        or (comp0_unlabeled and not has_provider_or_device_label and not comp1_is_recognized)
+    )
 
-    if any_labeled:
+    if not use_positional:
         provider = ""
         device = ""
-        cal_dates: list[str] = []
         seen_kinds: set[str] = set()
-        seen_date_labels: set[str] = set()
-        duplicate_date_label = False
         for item in parsed_labels:
             if item is None:
                 continue
@@ -1202,16 +1292,24 @@ def _parse_qpu_metadata(value: str) -> tuple[str, str, tuple[str, ...], bool]:
             elif label in _QPU_DEVICE_LABELS:
                 device = "" if "device" in seen_kinds else val
                 seen_kinds.add("device")
-            elif label in _QPU_DATE_LABELS:
-                if label in seen_date_labels:
-                    duplicate_date_label = True
-                else:
-                    seen_date_labels.add(label)
-                    cal_dates.append(val)
+        cal_dates, duplicate_date_label = _collect_labeled_dates(parsed_labels)
         return provider, device, tuple(cal_dates), duplicate_date_label
 
     provider = components[0] if len(components) >= 1 else ""
-    device = components[1] if len(components) >= 2 else ""
+    if len(components) >= 2:
+        if parsed_labels[1] is not None and _is_missing_value(parsed_labels[1][1]):
+            device = ""
+        else:
+            device = components[1]
+    else:
+        device = ""
+
+    trailing_dates, duplicate_date_label = _collect_labeled_dates(parsed_labels[2:])
+    if trailing_dates or duplicate_date_label:
+        if len(components) >= 3 and parsed_labels[2] is None and components[2]:
+            trailing_dates.insert(0, components[2])
+        return provider, device, tuple(trailing_dates), duplicate_date_label
+
     cal_dates_tuple = (components[2],) if len(components) >= 3 else ()
     return provider, device, cal_dates_tuple, False
 
@@ -1220,31 +1318,34 @@ def _has_concrete_gpu_hardware(value: str) -> bool:
     if _is_missing_value(value):
         return False
     components = _split_metadata_components(value)
-    any_recognized = False
-    label_values: dict[str, list[str]] = {}
-    for component in components:
+    hardware_values: dict[str, list[str]] = {}
+    recognized_indices: set[int] = set()
+
+    for idx, component in enumerate(components):
         extracted = _extract_label(component, _GPU_RECOGNIZED_LABELS, allow_unknown_with_space=False)
         if extracted is not None:
-            any_recognized = True
+            recognized_indices.add(idx)
             label, val = extracted
-            label_values.setdefault(label, []).append(val)
+            if label in _GPU_HARDWARE_LABELS:
+                hardware_values.setdefault(label, []).append(val)
 
-    if any_recognized:
-        primary_labels = [lbl for lbl in label_values if lbl in _GPU_PRIMARY_DEVICE_LABELS]
-        if primary_labels:
-            return any(
-                len(label_values[lbl]) == 1 and not _is_missing_value(label_values[lbl][0])
-                for lbl in primary_labels
-            )
-        secondary_labels = [lbl for lbl in label_values if lbl in _GPU_SECONDARY_HARDWARE_LABELS]
-        if secondary_labels:
-            return any(
-                len(label_values[lbl]) == 1 and not _is_missing_value(label_values[lbl][0])
-                for lbl in secondary_labels
-            )
+    if hardware_values:
+        return all(
+            len(vals) == 1 and not _is_missing_value(vals[0])
+            for vals in hardware_values.values()
+        )
+
+    if len(components) >= 2:
+        if 1 in recognized_indices:
+            return False
+        target = components[1]
+    elif components:
+        if 0 in recognized_indices:
+            return False
+        target = components[0]
+    else:
         return False
 
-    target = components[1] if len(components) >= 2 else (components[0] if components else "")
     unknown_label = _extract_label(target, _GPU_RECOGNIZED_LABELS, allow_unknown_with_space=True)
     if unknown_label is not None:
         return not _is_missing_value(unknown_label[1])
@@ -1268,22 +1369,68 @@ def _has_queue_time(text: str) -> bool:
     )
 
 
-def validate_report(report: ExperimentReport, display_path=None):
-    """Validate one parsed report without reading or changing any files."""
-    display = report.path.name if display_path is None else str(display_path)
-    issues: list[ValidationIssue] = []
+def _validate_provider_device_field(
+    display: str,
+    field: FieldValue,
+    execution: str,
+    verdict: str,
+    is_planned: bool,
+    issues: list[ValidationIssue],
+) -> None:
+    value = field.value
+    if _is_blank_value(value):
+        issues.append(_issue(display, field.line, "MISSING_FIELD", "empty required field 'Provider, device, and device/calibration date'"))
+        return
+    if execution == "physical QPU":
+        provider, device, cal_dates, duplicate_date_label = _parse_qpu_metadata(value)
+        if _is_missing_value(provider):
+            issues.append(_issue(display, field.line, "QPU_PROVIDER_REQUIRED", "physical QPU reports must provide a substantive provider component"))
+        if _is_missing_value(device):
+            issues.append(_issue(display, field.line, "QPU_DEVICE_REQUIRED", "physical QPU reports must provide a substantive device component"))
+        non_empty_dates = [d for d in cal_dates if d]
+        has_malformed_date = duplicate_date_label or any(
+            not _is_valid_iso_date(d) and not _is_unknown_value(d)
+            for d in non_empty_dates
+        )
+        if verdict in _EXECUTED_VERDICTS:
+            if has_malformed_date or not any(_is_valid_iso_date(d) for d in non_empty_dates):
+                issues.append(_issue(display, field.line, "QPU_DATE_REQUIRED", "executed physical QPU reports must record a valid YYYY-MM-DD calibration or run date"))
+        elif is_planned and has_malformed_date:
+            issues.append(_issue(display, field.line, "QPU_DATE_REQUIRED", "physical QPU calibration or run date must be a valid YYYY-MM-DD date or 'unknown' while planned"))
+    elif execution == "classical GPU simulation":
+        if not _has_concrete_gpu_hardware(value):
+            issues.append(
+                _issue(
+                    display,
+                    field.line,
+                    "GPU_HARDWARE_REQUIRED",
+                    "classical GPU simulation reports must record concrete GPU/hardware details (e.g. 'Provider; GPU model; N/A' or 'Provider: ...; GPU: ...; calibration date: N/A')",
+                )
+            )
+    elif execution in {"ideal simulator", "noisy simulator"}:
+        norm_sim = _strip_all_inline_code(value).lower()
+        allowed_na = norm_sim in {"n/a", "na", "not applicable"}
+        allowed_planned_unknown = is_planned and _is_unknown_value(value)
+        if _is_missing_value(value) and not allowed_na and not allowed_planned_unknown:
+            issues.append(
+                _issue(
+                    display,
+                    field.line,
+                    "MISSING_FIELD",
+                    "simulator Provider, device, and device/calibration date must be 'N/A' or concrete host hardware",
+                )
+            )
 
-    for section in REQUIRED_SECTIONS:
-        if section not in report.sections:
-            issues.append(_issue(display, 0, "MISSING_SECTION", f"missing required section {section!r}"))
 
-    verdict_field = _field(report, "Verdict")
-    verdict = _unwrap_inline_code(verdict_field.value) if verdict_field is not None else ""
-    verdict_valid = verdict in VERDICTS
-    is_planned = verdict == "planned"
-    execution_field = _field(report, "Execution type")
-    execution = _unwrap_inline_code(execution_field.value) if execution_field is not None else ""
-
+def _validate_report_fields(
+    report: ExperimentReport,
+    display: str,
+    verdict: str,
+    verdict_valid: bool,
+    is_planned: bool,
+    execution: str,
+    issues: list[ValidationIssue],
+) -> None:
     for name in _ALL_FIELDS:
         field = _field(report, name)
         if field is None:
@@ -1330,40 +1477,7 @@ def validate_report(report: ExperimentReport, display_path=None):
             continue
 
         if name == "Provider, device, and device/calibration date":
-            if blank:
-                issues.append(_issue(display, field.line, "MISSING_FIELD", f"empty required field {name!r}"))
-            elif execution == "physical QPU":
-                provider, device, cal_dates, duplicate_date_label = _parse_qpu_metadata(value)
-                if _is_missing_value(provider):
-                    issues.append(_issue(display, field.line, "QPU_PROVIDER_REQUIRED", "physical QPU reports must provide a substantive provider component"))
-                if _is_missing_value(device):
-                    issues.append(_issue(display, field.line, "QPU_DEVICE_REQUIRED", "physical QPU reports must provide a substantive device component"))
-                non_empty_dates = [d for d in cal_dates if d]
-                has_malformed_date = duplicate_date_label or any(
-                    not _is_valid_iso_date(d) and not _is_unknown_value(d)
-                    for d in non_empty_dates
-                )
-                if verdict in _EXECUTED_VERDICTS:
-                    if has_malformed_date or not any(_is_valid_iso_date(d) for d in non_empty_dates):
-                        issues.append(_issue(display, field.line, "QPU_DATE_REQUIRED", "executed physical QPU reports must record a valid YYYY-MM-DD calibration or run date"))
-                elif is_planned and has_malformed_date:
-                    issues.append(_issue(display, field.line, "QPU_DATE_REQUIRED", "physical QPU calibration or run date must be a valid YYYY-MM-DD date or 'unknown' while planned"))
-            elif execution == "classical GPU simulation":
-                if not _has_concrete_gpu_hardware(value):
-                    issues.append(_issue(display, field.line, "GPU_HARDWARE_REQUIRED", "classical GPU simulation reports must record concrete GPU/hardware details"))
-            elif execution in {"ideal simulator", "noisy simulator"}:
-                norm_sim = _strip_all_inline_code(value).lower()
-                allowed_na = norm_sim in {"n/a", "na", "not applicable"}
-                allowed_planned_unknown = is_planned and _is_unknown_value(value)
-                if _is_missing_value(value) and not allowed_na and not allowed_planned_unknown:
-                    issues.append(
-                        _issue(
-                            display,
-                            field.line,
-                            "MISSING_FIELD",
-                            "simulator Provider, device, and device/calibration date must be 'N/A' or concrete host hardware",
-                        )
-                    )
+            _validate_provider_device_field(display, field, execution, verdict, is_planned, issues)
             continue
 
         if name in _RESULT_EVIDENCE_RULES:
@@ -1415,15 +1529,25 @@ def validate_report(report: ExperimentReport, display_path=None):
                     issues.append(_issue(display, field.line, "QPU_SHOTS_REQUIRED", "physical QPU reports must record a positive shot count or annealing reads/num_reads count"))
             continue
 
+
+def _validate_metric_table(
+    report: ExperimentReport,
+    display: str,
+    verdict: str,
+    verdict_valid: bool,
+    is_planned: bool,
+    execution: str,
+    issues: list[ValidationIssue],
+) -> None:
     metrics = _metrics(report)
     if not report.metric_rows:
         line = report.sections.get("Baseline and measurements", 0)
         issues.append(_issue(display, line, "MISSING_BASELINE_TABLE", "missing required baseline metric table"))
-        return issues
+        return
 
     other_row = metrics.get("Other project-specific measure")
     if other_row is not None and all(
-        _is_blank_value(cell)
+        _is_missing_value(cell)
         for cell in (other_row.quantum, other_row.classical, other_row.threshold, other_row.notes)
     ):
         issues.append(
@@ -1431,7 +1555,7 @@ def validate_report(report: ExperimentReport, display_path=None):
                 display,
                 other_row.line,
                 "TEMPLATE_PLACEHOLDER",
-                "untouched blank 'Other project-specific measure' row; populate it or remove the optional row",
+                "untouched 'Other project-specific measure' row contains only blank or placeholder cells; populate it or remove the optional row",
             )
         )
 
@@ -1471,19 +1595,49 @@ def validate_report(report: ExperimentReport, display_path=None):
         elif _is_blank_value(row.quantum):
             issues.append(_issue(display, row.line, "MISSING_MEASUREMENT", f"{name} requires a populated quantum result"))
 
+
+def validate_report(report: ExperimentReport, display_path=None):
+    """Validate one parsed report without reading or changing any files."""
+    display = report.path.name if display_path is None else str(display_path)
+    issues: list[ValidationIssue] = []
+
+    for section in REQUIRED_SECTIONS:
+        if section not in report.sections:
+            issues.append(_issue(display, 0, "MISSING_SECTION", f"missing required section {section!r}"))
+
+    verdict_field = _field(report, "Verdict")
+    verdict = _unwrap_inline_code(verdict_field.value) if verdict_field is not None else ""
+    verdict_valid = verdict in VERDICTS
+    is_planned = verdict == "planned"
+    execution_field = _field(report, "Execution type")
+    execution = _unwrap_inline_code(execution_field.value) if execution_field is not None else ""
+
+    _validate_report_fields(report, display, verdict, verdict_valid, is_planned, execution, issues)
+    _validate_metric_table(report, display, verdict, verdict_valid, is_planned, execution, issues)
     return issues
 
 
 def _resolve_root(root):
     try:
         resolved = Path(root).resolve(strict=True)
+        is_dir = resolved.is_dir()
     except FileNotFoundError:
         return None, _issue(".", 0, "INVALID_ROOT", f"repository root does not exist: {root}")
+    except PermissionError as error:
+        return None, _issue(".", 0, "READ_ERROR", f"cannot inspect repository root: {error}")
     except (OSError, RuntimeError) as error:
         return None, _issue(".", 0, "INVALID_ROOT", f"cannot resolve repository root: {error}")
-    if not resolved.is_dir():
+    if not is_dir:
         return None, _issue(".", 0, "INVALID_ROOT", f"repository root is not a directory: {root}")
     return resolved, None
+
+
+def _check_directory_searchable(path: Path, display: str, label: str) -> ValidationIssue | None:
+    try:
+        os.stat(os.path.join(os.fspath(path), "."))
+    except OSError as error:
+        return _issue(display, 0, "READ_ERROR", f"cannot inspect {label}: {error}")
+    return None
 
 
 def _resolve_report_link(root: Path, target: str) -> tuple[Path | None, str | None, str | None]:
@@ -1539,32 +1693,49 @@ def _resolve_report_link(root: Path, target: str) -> tuple[Path | None, str | No
 
     # Check symlink path segments before calling .resolve() so symlink loops and
     # escaping symlinks report UNSAFE_REPORT_PATH rather than REPORT_PATH_ESCAPE.
+    canonical_rel = "/".join(canonical_segments)
     current = root
     for segment in canonical_segments:
         current = current / segment
         try:
-            if current.is_symlink():
-                return None, None, "UNSAFE_REPORT_PATH"
+            mode = current.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        except PermissionError:
+            return None, canonical_rel, "READ_ERROR"
         except OSError:
-            return None, None, "UNSAFE_REPORT_PATH"
+            return None, canonical_rel, "UNSAFE_REPORT_PATH"
+        if stat.S_ISLNK(mode):
+            return None, canonical_rel, "UNSAFE_REPORT_PATH"
 
     try:
         resolved = (root / candidate).resolve(strict=False)
         resolved.relative_to(root)
+    except PermissionError:
+        return None, canonical_rel, "READ_ERROR"
     except (OSError, RuntimeError, ValueError):
         return None, None, "REPORT_PATH_ESCAPE"
 
-    return resolved, "/".join(canonical_segments), None
+    return resolved, canonical_rel, None
 
 
-def _exact_report_relpath(report_path: Path, root: Path) -> str | None:
-    if report_path.is_absolute():
-        try:
-            return report_path.relative_to(root).as_posix()
-        except ValueError:
+def _exact_report_relpath(
+    report_path: Path,
+    root: Path,
+    resolved_report: Path | None = None,
+) -> str | None:
+    try:
+        resolved_root = root.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    if resolved_report is None:
+        resolved_report, ok = _safe_resolve_report_path(report_path, resolved_root)
+        if not ok or resolved_report is None:
             return None
-    parts = [seg for seg in report_path.parts if seg != "."]
-    return "/".join(parts) if parts else None
+    try:
+        return resolved_report.relative_to(resolved_root).as_posix()
+    except ValueError:
+        return None
 
 
 def _safe_resolve_report_path(path: Path, root: Path) -> tuple[Path | None, bool]:
@@ -1602,14 +1773,23 @@ def _select_matching_report(
     return matching_reports[0]
 
 
-def validate_index(index_path, entries, reports, root, display_path=None):
-    """Check bidirectional index/report consistency and local report links."""
-    index_path = Path(index_path)
-    display = index_path.name if display_path is None else str(display_path)
-    root, root_error = _resolve_root(root)
-    if root_error is not None:
-        return [root_error]
+def _link_error_issue(display: str, line: int, link_error: str) -> ValidationIssue:
+    if link_error == "UNSAFE_REPORT_PATH":
+        msg = "report link must target a real path without symlinks"
+    elif link_error == "READ_ERROR":
+        msg = "cannot inspect report link target due to permission error"
+    else:
+        msg = "report link must be a canonical GitHub-compatible local link inside the explicit root"
+    return _issue(display, line, link_error, msg)
 
+
+def _validate_index_entries(
+    display: str,
+    entries,
+    reports,
+    root: Path,
+    unreadable_reports: frozenset[str] = frozenset(),
+) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     placeholders = [entry for entry in entries if _is_placeholder(entry)]
     normal_entries = [entry for entry in entries if not _is_placeholder(entry)]
@@ -1623,8 +1803,11 @@ def validate_index(index_path, entries, reports, root, display_path=None):
     if reports and placeholders:
         for entry in placeholders:
             issues.append(_issue(display, entry.line, "PLACEHOLDER_WITH_REPORTS", "em-dash placeholder is only valid when no reports exist"))
-    if not reports and not normal_entries and len(placeholders) != 1:
-        issues.append(_issue(display, 0, "MISSING_PLACEHOLDER", "an empty ledger requires exactly one em-dash placeholder row"))
+    if len(placeholders) > 1:
+        for entry in placeholders[1:]:
+            issues.append(_issue(display, entry.line, "DUPLICATE_INDEX_ROW", "duplicate index row"))
+    if not reports and not normal_entries and not placeholders:
+        issues.append(_issue(display, 0, "MISSING_PLACEHOLDER", "an empty ledger requires an em-dash placeholder row"))
 
     for report in reports:
         report_id = _normalized_value(report, "ID")
@@ -1641,21 +1824,21 @@ def validate_index(index_path, entries, reports, root, display_path=None):
         if not entry.invalid_link:
             resolved, link_rel, link_error = _resolve_report_link(root, entry.report_target)
 
+        targets_unreadable = link_rel is not None and link_rel in unreadable_reports
+
         if not entry.id:
-            if link_error is not None:
-                msg = (
-                    "report link must target a real path without symlinks"
-                    if link_error == "UNSAFE_REPORT_PATH"
-                    else "report link must be a canonical GitHub-compatible local link inside the explicit root"
-                )
-                issues.append(_issue(display, entry.line, link_error, msg))
+            if link_error is not None and not (
+                targets_unreadable and link_error in {"UNSAFE_REPORT_PATH", "READ_ERROR"}
+            ):
+                issues.append(_link_error_issue(display, entry.line, link_error))
             continue
 
         matching_reports = reports_by_id.get(entry.id, [])
         report = _select_matching_report(entry, matching_reports, resolved, root)
 
         if report is None:
-            issues.append(_issue(display, entry.line, "ORPHAN_INDEX_ROW", f"index ID {entry.id!r} has no matching report"))
+            if not targets_unreadable and link_error != "READ_ERROR":
+                issues.append(_issue(display, entry.line, "ORPHAN_INDEX_ROW", f"index ID {entry.id!r} has no matching report"))
         else:
             expected = (
                 ("project", entry.project, _normalized_value(report, "Project")),
@@ -1667,15 +1850,11 @@ def validate_index(index_path, entries, reports, root, display_path=None):
                     issues.append(_issue(display, entry.line, "INDEX_FIELD_MISMATCH", f"index {name} {actual!r} does not match report value {wanted!r}"))
 
         if link_error is not None:
-            msg = (
-                "report link must target a real path without symlinks"
-                if link_error == "UNSAFE_REPORT_PATH"
-                else "report link must be a canonical GitHub-compatible local link inside the explicit root"
-            )
-            issues.append(_issue(display, entry.line, link_error, msg))
+            if not (targets_unreadable and link_error in {"UNSAFE_REPORT_PATH", "READ_ERROR"}):
+                issues.append(_link_error_issue(display, entry.line, link_error))
         elif not entry.invalid_link and report is not None:
             resolved_report, ok = _safe_resolve_report_path(report.path, root)
-            report_rel = _exact_report_relpath(report.path, root)
+            report_rel = _exact_report_relpath(report.path, root, resolved_report) if ok else None
             if not ok:
                 issues.append(_issue(display, entry.line, "UNSAFE_REPORT_PATH", f"cannot resolve report path for {entry.id!r}"))
             elif resolved != resolved_report or (report_rel is not None and link_rel != report_rel):
@@ -1684,17 +1863,30 @@ def validate_index(index_path, entries, reports, root, display_path=None):
     return issues
 
 
+def validate_index(index_path, entries, reports, root, display_path=None):
+    """Check bidirectional index/report consistency and local report links."""
+    index_path = Path(index_path)
+    display = index_path.name if display_path is None else str(display_path)
+    root, root_error = _resolve_root(root)
+    if root_error is not None:
+        return [root_error]
+    searchable_error = _check_directory_searchable(root, ".", "repository root")
+    if searchable_error is not None:
+        return [searchable_error]
+    return _validate_index_entries(display, entries, reports, root)
+
+
 def _sorted_issues(issues):
     return sorted(set(issues), key=lambda item: (item.path, item.line, item.code, item.message))
 
 
 def _check_regular_file(path: Path, display: str, label: str, code: str) -> ValidationIssue | None:
-    if path.is_symlink():
-        return _issue(display, 0, code, f"{label} must be a regular file, not a symlink")
     try:
         mode = path.lstat().st_mode
     except OSError as error:
         return _issue(display, 0, "READ_ERROR", f"cannot inspect {label}: {error}")
+    if stat.S_ISLNK(mode):
+        return _issue(display, 0, code, f"{label} must be a regular file, not a symlink")
     if stat.S_ISDIR(mode):
         return _issue(display, 0, code, f"{label} must be a regular file, not a directory")
     if not stat.S_ISREG(mode):
@@ -1702,84 +1894,107 @@ def _check_regular_file(path: Path, display: str, label: str, code: str) -> Vali
     return None
 
 
-def validate_repository(root):
-    """Validate only EXPERIMENTS.md and direct experiments/*.md children."""
-    root, root_error = _resolve_root(root)
-    if root_error is not None:
-        return [root_error]
-
-    issues: list[ValidationIssue] = []
+def _load_index(root: Path, issues: list[ValidationIssue]) -> tuple[Path, list[IndexEntry], bool]:
     index_path = root / "EXPERIMENTS.md"
-    entries: list[IndexEntry] = []
-    index_loaded = False
-
-    if index_path.is_symlink():
-        issues.append(_issue("EXPERIMENTS.md", 0, "UNSAFE_INDEX_PATH", "index must be a regular file, not a symlink"))
-    elif not index_path.exists():
+    try:
+        mode = index_path.lstat().st_mode
+    except FileNotFoundError:
         issues.append(_issue("EXPERIMENTS.md", 0, "MISSING_INDEX", "missing EXPERIMENTS.md"))
-    else:
-        unsafe = _check_regular_file(index_path, "EXPERIMENTS.md", "index", "UNSAFE_INDEX_PATH")
+        return index_path, [], False
+    except OSError as error:
+        issues.append(_issue("EXPERIMENTS.md", 0, "READ_ERROR", f"cannot inspect index: {error}"))
+        return index_path, [], False
+
+    if stat.S_ISLNK(mode):
+        issues.append(_issue("EXPERIMENTS.md", 0, "UNSAFE_INDEX_PATH", "index must be a regular file, not a symlink"))
+        return index_path, [], False
+    if stat.S_ISDIR(mode):
+        issues.append(_issue("EXPERIMENTS.md", 0, "UNSAFE_INDEX_PATH", "index must be a regular file, not a directory"))
+        return index_path, [], False
+    if not stat.S_ISREG(mode):
+        issues.append(_issue("EXPERIMENTS.md", 0, "UNSAFE_INDEX_PATH", "index must be a regular file"))
+        return index_path, [], False
+
+    entries, parsed_issues = parse_index(index_path, display_path="EXPERIMENTS.md")
+    issues.extend(parsed_issues)
+    parsed_codes = {item.code for item in parsed_issues}
+    index_loaded = "READ_ERROR" not in parsed_codes and "MISSING_INDEX_HEADER" not in parsed_codes
+    return index_path, entries, index_loaded
+
+
+def _load_reports(
+    root: Path,
+    issues: list[ValidationIssue],
+) -> tuple[list[ExperimentReport], bool, frozenset[str]]:
+    reports: list[ExperimentReport] = []
+    unreadable_reports: set[str] = set()
+    experiments = root / "experiments"
+
+    try:
+        exp_mode = experiments.lstat().st_mode
+    except FileNotFoundError:
+        return reports, True, frozenset()
+    except OSError as error:
+        issues.append(_issue("experiments", 0, "READ_ERROR", f"cannot inspect experiments directory: {error}"))
+        return reports, False, frozenset()
+
+    if stat.S_ISLNK(exp_mode):
+        issues.append(_issue("experiments", 0, "UNSAFE_REPORT_PATH", "experiments must be a real directory, not a symlink"))
+        return reports, False, frozenset()
+    if not stat.S_ISDIR(exp_mode):
+        kind = "a regular file" if stat.S_ISREG(exp_mode) else "a non-directory"
+        issues.append(_issue("experiments", 0, "UNSAFE_REPORT_PATH", f"experiments must be a real directory, not {kind}"))
+        return reports, False, frozenset()
+
+    searchable_error = _check_directory_searchable(experiments, "experiments", "experiments directory")
+    if searchable_error is not None:
+        issues.append(searchable_error)
+        return reports, False, frozenset()
+
+    try:
+        report_paths = sorted(
+            (path for path in experiments.iterdir() if path.name.endswith(".md")),
+            key=lambda path: path.name,
+        )
+        experiments_resolved = experiments.resolve()
+    except OSError as error:
+        issues.append(_issue("experiments", 0, "READ_ERROR", f"cannot list reports: {error}"))
+        return reports, False, frozenset()
+
+    for path in report_paths:
+        display = path.relative_to(root).as_posix()
+        unsafe = _check_regular_file(path, display, "report", "UNSAFE_REPORT_PATH")
         if unsafe is not None:
             issues.append(unsafe)
-        else:
-            entries, parsed_issues = parse_index(index_path, display_path="EXPERIMENTS.md")
-            issues.extend(parsed_issues)
-            parsed_codes = {item.code for item in parsed_issues}
-            if "READ_ERROR" not in parsed_codes and "MISSING_INDEX_HEADER" not in parsed_codes:
-                index_loaded = True
-
-    reports: list[ExperimentReport] = []
-    experiments_readable = True
-    experiments = root / "experiments"
-    if experiments.is_symlink():
-        experiments_readable = False
-        issues.append(_issue("experiments", 0, "UNSAFE_REPORT_PATH", "experiments must be a real directory, not a symlink"))
-    elif experiments.exists():
+            if unsafe.code == "READ_ERROR":
+                unreadable_reports.add(display)
+            continue
         try:
-            exp_mode = experiments.lstat().st_mode
-        except OSError as error:
-            experiments_readable = False
-            issues.append(_issue("experiments", 0, "READ_ERROR", f"cannot inspect experiments directory: {error}"))
-            exp_mode = None
-        if exp_mode is not None and not stat.S_ISDIR(exp_mode):
-            experiments_readable = False
-            kind = "a regular file" if stat.S_ISREG(exp_mode) else "a non-directory"
-            issues.append(_issue("experiments", 0, "UNSAFE_REPORT_PATH", f"experiments must be a real directory, not {kind}"))
-        elif exp_mode is not None:
-            try:
-                report_paths = sorted(
-                    (path for path in experiments.iterdir() if path.name.endswith(".md")),
-                    key=lambda path: path.name,
-                )
-                experiments_resolved = experiments.resolve()
-            except OSError as error:
-                report_paths = []
-                experiments_resolved = None
-                experiments_readable = False
-                issues.append(_issue("experiments", 0, "READ_ERROR", f"cannot list reports: {error}"))
-            for path in report_paths:
-                display = path.relative_to(root).as_posix()
-                unsafe = _check_regular_file(path, display, "report", "UNSAFE_REPORT_PATH")
-                if unsafe is not None:
-                    issues.append(unsafe)
-                    continue
-                try:
-                    resolved = path.resolve(strict=True)
-                    resolved.relative_to(root)
-                    if experiments_resolved is not None:
-                        resolved.relative_to(experiments_resolved)
-                except (OSError, RuntimeError, ValueError):
-                    issues.append(_issue(display, 0, "UNSAFE_REPORT_PATH", "report must be a regular file inside the explicit root"))
-                    continue
-                report, parsed_issues = parse_report(path, display_path=display)
-                issues.extend(parsed_issues)
-                if not any(item.code == "READ_ERROR" for item in parsed_issues):
-                    reports.append(report)
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(root)
+            resolved.relative_to(experiments_resolved)
+        except PermissionError as error:
+            issues.append(_issue(display, 0, "READ_ERROR", f"cannot inspect report: {error}"))
+            unreadable_reports.add(display)
+            continue
+        except (OSError, RuntimeError, ValueError):
+            issues.append(_issue(display, 0, "UNSAFE_REPORT_PATH", "report must be a regular file inside the explicit root"))
+            continue
+        report, parsed_issues = parse_report(path, display_path=display)
+        issues.extend(parsed_issues)
+        if any(item.code == "READ_ERROR" for item in parsed_issues):
+            unreadable_reports.add(display)
+        else:
+            reports.append(report)
 
-    for report in reports:
-        display = report.path.relative_to(root).as_posix()
-        issues.extend(validate_report(report, display_path=display))
+    return reports, True, frozenset(unreadable_reports)
 
+
+def _check_duplicate_report_ids(
+    reports: list[ExperimentReport],
+    root: Path,
+    issues: list[ValidationIssue],
+) -> None:
     reports_by_id: dict[str, list[ExperimentReport]] = {}
     for report in reports:
         report_id = _normalized_value(report, "ID")
@@ -1796,8 +2011,36 @@ def validate_repository(root):
             display = report.path.relative_to(root).as_posix()
             issues.append(_issue(display, _line(report, "ID"), "DUPLICATE_REPORT_ID", f"duplicate report ID {report_id!r}"))
 
+
+def validate_repository(root):
+    """Validate only EXPERIMENTS.md and direct experiments/*.md children."""
+    root, root_error = _resolve_root(root)
+    if root_error is not None:
+        return [root_error]
+    searchable_error = _check_directory_searchable(root, ".", "repository root")
+    if searchable_error is not None:
+        return [searchable_error]
+
+    issues: list[ValidationIssue] = []
+    _, entries, index_loaded = _load_index(root, issues)
+    reports, experiments_readable, unreadable_reports = _load_reports(root, issues)
+
+    for report in reports:
+        display = report.path.relative_to(root).as_posix()
+        issues.extend(validate_report(report, display_path=display))
+
+    _check_duplicate_report_ids(reports, root, issues)
+
     if index_loaded and experiments_readable:
-        issues.extend(validate_index(index_path, entries, reports, root, display_path="EXPERIMENTS.md"))
+        issues.extend(
+            _validate_index_entries(
+                "EXPERIMENTS.md",
+                entries,
+                reports,
+                root,
+                unreadable_reports=unreadable_reports,
+            )
+        )
     return _sorted_issues(issues)
 
 

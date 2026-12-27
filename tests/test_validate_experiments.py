@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -1618,6 +1619,645 @@ class ValidatorTests(RepositoryTestCase):
         self.assertIn("INVALID_METRIC_ROW", self.codes())
         self.index.write_text(index_text("| too | few |"), encoding="utf-8")
         self.assertIn("INVALID_INDEX_ROW", self.codes())
+
+    def test_end_to_end_atx_heading_stripping_is_linear_time(self):
+        # Verify linear-time ATX trailing-hash stripping inside parse_report() without ReDoS.
+        for label, heading in (
+            ("spaces_non_hash", "## a" + " " * 50000 + "x"),
+            ("spaces_hashes_non_hash", "## a" + " " * 30000 + "#" * 30000 + "x"),
+            ("spaces_hashes_trailing", "## a" + " " * 30000 + "#" * 30000 + " " * 10000),
+        ):
+            with self.subTest(case=label):
+                report_path = self.write_report("case-1", report_text() + f"\n{heading}\n")
+                t0 = time.perf_counter()
+                report, issues = parse_report(report_path, display_path="experiments/case-1.md")
+                elapsed = time.perf_counter() - t0
+                self.assertEqual([], issues)
+                self.assertLess(elapsed, 0.5, f"parse_report took {elapsed:.3f}s on {label}")
+                if label == "spaces_hashes_trailing":
+                    self.assertIn("a", report.sections)
+
+        # Verify normal ATX closing-hash semantics: strip spaced trailing hashes, preserve C#, skip empty/hash-only.
+        atx_text = (
+            report_text()
+            .replace("## Record", "## Record ##  ")
+            .replace("## Results", "## Results\t###")
+            + "\n## C#\n\n## ###\n"
+        )
+        report_path = self.write_report("case-1", atx_text)
+        report, issues = parse_report(report_path, display_path="experiments/case-1.md")
+        self.assertEqual([], issues)
+        self.assertIn("Record", report.sections)
+        self.assertIn("Results", report.sections)
+        self.assertIn("C#", report.sections)
+        self.assertNotIn("###", report.sections)
+
+        # Also check linear time on updated shots/queue regexes with large non-matching inputs.
+        for label, fn in (
+            ("shots_per", lambda: ve._SHOTS_AFTER_PLURAL_PATTERN.search("shots per " + "a " * 10000 + "x")),
+            ("shots_before", lambda: ve._SHOTS_BEFORE_PATTERN.search("1 " + " " * 20000 + "x")),
+            ("queue_before", lambda: ve._QUEUE_BEFORE_PATTERN.search("1 s queue" + " " * 20000 + "x")),
+        ):
+            with self.subTest(pattern=label):
+                t0 = time.perf_counter()
+                fn()
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.25, f"{label} pattern took {elapsed:.3f}s")
+
+    def test_unsearchable_dirs_and_failed_report_reads_emit_read_error_without_cascades(self):
+        # Invalid UTF-8 targeted report suppresses ORPHAN_INDEX_ROW for that row while keeping real orphans.
+        (self.experiments / "bad-utf8.md").write_bytes(b"\xff\xfe\x00invalid utf-8")
+        self.index.write_text(
+            index_text(index_row("bad-utf8")),
+            encoding="utf-8",
+        )
+        self.assertEqual(["READ_ERROR"], [issue.code for issue in self.validate()])
+
+        # Leading ./ in the index link still suppresses cascading ORPHAN_INDEX_ROW.
+        self.index.write_text(
+            index_text(index_row("bad-utf8", target="./experiments/bad-utf8.md")),
+            encoding="utf-8",
+        )
+        self.assertEqual(["READ_ERROR"], [issue.code for issue in self.validate()])
+
+        # Unrelated genuinely missing index row still emits ORPHAN_INDEX_ROW alongside READ_ERROR.
+        self.index.write_text(
+            index_text(index_row("bad-utf8"), index_row("truly-missing")),
+            encoding="utf-8",
+        )
+        issues = self.validate()
+        self.assertEqual({"READ_ERROR", "ORPHAN_INDEX_ROW"}, {issue.code for issue in issues})
+        orphan_issues = [issue for issue in issues if issue.code == "ORPHAN_INDEX_ROW"]
+        self.assertEqual(1, len(orphan_issues))
+        self.assertIn("truly-missing", orphan_issues[0].message)
+        (self.experiments / "bad-utf8.md").unlink()
+
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            # Unreadable regular report file (chmod 0000) suppresses ORPHAN_INDEX_ROW / UNSAFE_REPORT_PATH.
+            locked_report = self.write_report("locked")
+            self.index.write_text(index_text(index_row("locked")), encoding="utf-8")
+            os.chmod(locked_report, 0o000)
+            try:
+                issues = self.validate()
+                self.assertEqual(["READ_ERROR"], [issue.code for issue in issues])
+                self.assertEqual(["experiments/locked.md"], [issue.path for issue in issues])
+            finally:
+                os.chmod(locked_report, 0o600)
+            locked_report.unlink()
+
+            # Unsearchable experiments/ (chmod 0400 and 0000, plus 0100) emits READ_ERROR without crash or cascades.
+            self.use_report("case-1")
+            for mode in (0o400, 0o000, 0o100):
+                with self.subTest(target="experiments", mode=oct(mode)):
+                    os.chmod(self.experiments, mode)
+                    try:
+                        issues = self.validate()
+                        self.assertEqual(["READ_ERROR"], [issue.code for issue in issues])
+                        self.assertEqual(["experiments"], [issue.path for issue in issues])
+                    finally:
+                        os.chmod(self.experiments, 0o700)
+
+            # Direct validate_index() with unsearchable experiments/ (chmod 0400) emits READ_ERROR, not crash/ORPHAN/UNSAFE.
+            entry = IndexEntry("case-1", "Project", "Q", "ideal simulator", "planned", "experiments/case-1.md", 5)
+            os.chmod(self.experiments, 0o400)
+            try:
+                issues = validate_index(self.index, [entry], [], self.root)
+                self.assertEqual(["READ_ERROR"], [issue.code for issue in issues])
+            finally:
+                os.chmod(self.experiments, 0o700)
+
+            # Unsearchable root (chmod 0400 and 0000) emits structured READ_ERROR without uncaught PermissionError.
+            for mode in (0o400, 0o000):
+                with self.subTest(target="root", mode=oct(mode)):
+                    os.chmod(self.root, mode)
+                    try:
+                        repo_issues = self.validate()
+                        self.assertEqual(["READ_ERROR"], [issue.code for issue in repo_issues])
+                        self.assertEqual(["."], [issue.path for issue in repo_issues])
+                        idx_issues = validate_index(self.index, [entry], [], self.root)
+                        self.assertEqual(["READ_ERROR"], [issue.code for issue in idx_issues])
+                    finally:
+                        os.chmod(self.root, 0o700)
+
+            # Unsearchable parent of root (chmod 0400) emits structured READ_ERROR rather than INVALID_ROOT.
+            locked_parent = self.base / "locked-parent"
+            child_root = locked_parent / "repo"
+            child_root.mkdir(parents=True)
+            os.chmod(locked_parent, 0o400)
+            try:
+                parent_issues = validate_repository(child_root)
+                self.assertEqual(["READ_ERROR"], [issue.code for issue in parent_issues])
+                self.assertEqual(["."], [issue.path for issue in parent_issues])
+            finally:
+                os.chmod(locked_parent, 0o700)
+
+    def test_gpu_hardware_mixed_strings_trailing_semicolons_and_contradictory_labels(self):
+        base = report_text(verdict="planned", execution="classical GPU simulation")
+        old = "- **Provider, device, and device/calibration date:** Local workstation; NVIDIA RTX 4090 (24 GB); N/A"
+
+        for good_hw in (
+            "Google Colab; NVIDIA A100-SXM4-80GB; calibration date: N/A",
+            "Google Colab; A100-SXM4-80GB; date: 2026-12-26",
+            "Provider: Google Colab; A100-SXM4-80GB; N/A",
+            "Provider: Google Colab; NVIDIA A100-SXM4-80GB; calibration date: N/A",
+            "NVIDIA RTX 4090;",
+            "NVIDIA RTX 4090; ",
+            "**NVIDIA RTX 4090;**",
+            "Provider: Local; GPU: NVIDIA RTX 4090; calibration date: N/A;",
+        ):
+            with self.subTest(good_hw=good_hw):
+                self.use_report(
+                    verdict="planned",
+                    execution="classical GPU simulation",
+                    text=base.replace(old, f"- **Provider, device, and device/calibration date:** {good_hw}"),
+                )
+                self.assertValid()
+
+        for bad_hw in (
+            "device: N/A; GPU: NVIDIA A100-SXM4-80GB",
+            "hardware: N/A; GPU: NVIDIA A100-SXM4-80GB",
+            "**device: N/A**; GPU: NVIDIA A100-SXM4-80GB",
+            "*hardware: N/A*; GPU: NVIDIA A100-SXM4-80GB",
+            "Provider: Local; **device: N/A**",
+            "Local workstation; **hardware: N/A**; calibration date: N/A",
+            "GPU: A100; GPU: H100; device: A100",
+            "Local workstation; N/A; calibration date: N/A",
+            "Provider: Google Colab; N/A; calibration date: N/A",
+            "Provider: AWS; calibration date: N/A",
+            "NVIDIA RTX 4090;;",
+        ):
+            with self.subTest(bad_hw=bad_hw):
+                self.use_report(
+                    verdict="planned",
+                    execution="classical GPU simulation",
+                    text=base.replace(old, f"- **Provider, device, and device/calibration date:** {bad_hw}"),
+                )
+                issues = self.validate()
+                self.assertEqual(["GPU_HARDWARE_REQUIRED"], [issue.code for issue in issues])
+                self.assertIn("e.g.", issues[0].message)
+
+    def test_exact_report_relpath_cwd_relative_symlink_and_aliased_roots(self):
+        self.use_report("case-1")
+        entry = IndexEntry("case-1", "Project", "Q", "ideal simulator", "planned", "experiments/case-1.md", 5)
+        wrong_case = IndexEntry("case-1", "Project", "Q", "ideal simulator", "planned", "experiments/CASE-1.md", 5)
+
+        # CWD-relative validate_index() calls from parent directory and experiments/ directory.
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.base)
+            rel_report, issues = parse_report(Path("repo/experiments/case-1.md"))
+            self.assertEqual([], issues)
+            self.assertEqual([], validate_index(Path("repo/EXPERIMENTS.md"), [entry], [rel_report], Path("repo")))
+            self.assertEqual(
+                ["INDEX_LINK_MISMATCH"],
+                [item.code for item in validate_index(Path("repo/EXPERIMENTS.md"), [wrong_case], [rel_report], Path("repo"))],
+            )
+
+            os.chdir(self.experiments)
+            inner_report, issues = parse_report(Path("case-1.md"))
+            self.assertEqual([], issues)
+            self.assertEqual([], validate_index(Path("../EXPERIMENTS.md"), [entry], [inner_report], Path("..")))
+        finally:
+            os.chdir(old_cwd)
+
+        # Simulated Windows 8.3-aliased root where raw paths differ from .resolve() canonical paths.
+        aliased_root = self.base / "REPO~1"
+        aliased_report_path = aliased_root / "experiments" / "case-1.md"
+        real_root = self.root.resolve(strict=True)
+        real_report_path = (self.experiments / "case-1.md").resolve(strict=True)
+        orig_resolve = Path.resolve
+
+        def fake_resolve(path_obj, strict=False):
+            if path_obj == aliased_root:
+                return real_root
+            if path_obj == aliased_report_path:
+                return real_report_path
+            return orig_resolve(path_obj, strict=strict)
+
+        with mock.patch.object(Path, "resolve", fake_resolve):
+            self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(aliased_report_path, aliased_root))
+            self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(aliased_report_path, real_root))
+            aliased_report = ExperimentReport(
+                aliased_report_path,
+                {
+                    "ID": FieldValue("case-1", 5),
+                    "Project": FieldValue("Project", 7),
+                    "Execution type": FieldValue("ideal simulator", 22),
+                    "Verdict": FieldValue("planned", 11),
+                },
+                {"Record": 3},
+                (),
+            )
+            self.assertEqual([], validate_index(self.index, [entry], [aliased_report], aliased_root))
+            self.assertEqual(
+                ["INDEX_LINK_MISMATCH"],
+                [item.code for item in validate_index(self.index, [wrong_case], [aliased_report], aliased_root)],
+            )
+
+        # Symlinked root preserves exact-case checking.
+        symlink_root = self.base / "link-repo"
+        try:
+            symlink_root.symlink_to(self.root, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        sym_report, issues = parse_report(symlink_root / "experiments" / "case-1.md", display_path="experiments/case-1.md")
+        self.assertEqual([], issues)
+        self.assertEqual("experiments/case-1.md", ve._exact_report_relpath(sym_report.path, self.root))
+        self.assertEqual([], validate_index(symlink_root / "EXPERIMENTS.md", [entry], [sym_report], symlink_root))
+        self.assertEqual(
+            ["INDEX_LINK_MISMATCH"],
+            [item.code for item in validate_index(symlink_root / "EXPERIMENTS.md", [wrong_case], [sym_report], symlink_root)],
+        )
+
+    def test_indented_fenced_code_blocks_after_nested_subbullets_preserve_fields_and_headings(self):
+        text = report_text(verdict="helpful-in-project").replace(
+            "- **Reproduction command / notebook:** python synthetic_example.py",
+            (
+                "- **Reproduction command / notebook:**\n"
+                "  - Step 1: setup\n"
+                "    - Step 1a: nested detail\n"
+                "      ```sh\n"
+                "      ## Record\n"
+                "      - **ID:** fake-nested\n"
+                "      python3 prep.py\n"
+                "      ```\n"
+                "    ```sh\n"
+                "    ## Results\n"
+                "    python3 run.py\n"
+                "    ```\n"
+                "  ```sh\n"
+                "  ## Decision\n"
+                "  python3 verify.py\n"
+                "  ```\n"
+                "  - Step 2: trailing bullet after fences"
+            ),
+        ).replace(
+            "- **Artifacts:** Synthetic local artifacts recorded.",
+            (
+                "- **Artifacts:**\n"
+                "  1. Notebook:\n"
+                "     ```markdown\n"
+                "         ```\n"
+                "     ## Results\n"
+                "     ```\n"
+                "  2. Raw log: `experiments/case-1/out.json`"
+            ),
+        )
+        self.use_report(verdict="helpful-in-project", text=text)
+        self.assertValid()
+
+        parsed, parse_issues = parse_report(self.experiments / "case-1.md", display_path="experiments/case-1.md")
+        self.assertEqual([], parse_issues)
+        repro = parsed.fields["Reproduction command / notebook"].value
+        self.assertIn("python3 prep.py", repro)
+        self.assertIn("python3 run.py", repro)
+        self.assertIn("python3 verify.py", repro)
+        self.assertIn("Step 2: trailing bullet after fences", repro)
+        artifacts = parsed.fields["Artifacts"].value
+        self.assertIn("experiments/case-1/out.json", artifacts)
+
+        # Empty list markers (e.g. `10.` or nested `-`) still push CommonMark container indentation
+        # so indented fenced code blocks under them open cleanly and do not leak headings.
+        empty_sub_text = report_text(verdict="helpful-in-project").replace(
+            "- **Reproduction command / notebook:** python synthetic_example.py",
+            (
+                "- **Reproduction command / notebook:**\n"
+                "  10.\n"
+                "      ```sh\n"
+                "## Results\n"
+                "      python3 empty_ordered.py\n"
+                "      ```\n"
+                "  -\n"
+                "    -\n"
+                "      ```sh\n"
+                "## Decision\n"
+                "      python3 empty_nested.py\n"
+                "      ```"
+            ),
+        )
+        self.use_report(verdict="helpful-in-project", text=empty_sub_text)
+        self.assertValid()
+        parsed_empty, empty_issues = parse_report(self.experiments / "case-1.md", display_path="experiments/case-1.md")
+        self.assertEqual([], empty_issues)
+        empty_repro = parsed_empty.fields["Reproduction command / notebook"].value
+        self.assertIn("python3 empty_ordered.py", empty_repro)
+        self.assertIn("python3 empty_nested.py", empty_repro)
+        self.assertNotIn("```sh", empty_repro)
+
+    def test_qpu_metadata_positional_colon_bad_date_trailing_date_and_unknown_bypass(self):
+        labelled = "Provider: Example; device: Device 1; calibration date: 2026-11-14"
+
+        # Planned 2-component colon device name stays positional and valid.
+        planned_colon = report_text(verdict="planned", execution="physical QPU").replace(
+            labelled,
+            "IBM Quantum; Heron r2: 156q",
+        )
+        self.use_report(verdict="planned", execution="physical QPU", text=planned_colon)
+        self.assertValid()
+
+        # Executed 2-component colon device name emits ONLY QPU_DATE_REQUIRED (no provider/device cascade).
+        exec_colon = report_text(verdict="helpful-in-project", execution="physical QPU").replace(
+            labelled,
+            "IBM Quantum; Heron r2: 156q",
+        )
+        self.use_report(verdict="helpful-in-project", execution="physical QPU", text=exec_colon)
+        self.assertEqual(["QPU_DATE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        # Bad-date 3-component strings stay positional without cascading provider/device errors.
+        for bad_date_val in (
+            "IBM Quantum; Heron r2: 156q; 2026-02-30",
+            "IBM Quantum; ibm_torino; 2026-02-30; backend version: 1.0.2",
+            "IBM Quantum; Heron r2: 156q; TBD",
+            "IBM Quantum; ibm_torino; calibration date: 2026-02-30",
+            "IBM Quantum; ibm_torino; calibration date: 2026-11-14; calibration date: 2026-11-15",
+        ):
+            for verdict in ("planned", "helpful-in-project"):
+                with self.subTest(bad_date_val=bad_date_val, verdict=verdict):
+                    text = report_text(verdict=verdict, execution="physical QPU").replace(labelled, bad_date_val)
+                    self.use_report(verdict=verdict, execution="physical QPU", text=text)
+                    self.assertEqual(["QPU_DATE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        # Trailing recognized date labels do not wipe positional provider/device.
+        for trailing_valid in (
+            "IBM Quantum; ibm_torino; calibration date: 2026-11-14",
+            "IBM Quantum; Heron r2: 156q; calibration date: 2026-11-14",
+            "IBM Quantum; ibm_torino; date: 2026-11-14",
+            "IBM Quantum; ibm_torino; calibration date: 2026-11-14; run date: 2026-11-15",
+            "IBM Quantum; ibm_torino; 2026-11-14; run date: 2026-11-15",
+        ):
+            with self.subTest(trailing_valid=trailing_valid):
+                text = report_text(verdict="helpful-in-project", execution="physical QPU").replace(labelled, trailing_valid)
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=text)
+                self.assertValid()
+
+        planned_trailing_unknown = report_text(verdict="planned", execution="physical QPU").replace(
+            labelled,
+            "IBM Quantum; ibm_torino; calibration date: unknown",
+        )
+        self.use_report(verdict="planned", execution="physical QPU", text=planned_trailing_unknown)
+        self.assertValid()
+
+        # Placeholder behind an unrecognized colon label in the device slot cannot bypass device validation.
+        for bypass_val in (
+            "IBM Quantum; hardware: unknown; 2026-11-14",
+            "IBM Quantum; hardware: N/A; 2026-11-14",
+            "IBM Quantum; backend: TBD; 2026-11-14",
+            "IBM Quantum; hardware: `unknown`; 2026-11-14",
+            "IBM Quantum; **hardware: unknown**; 2026-11-14",
+            "IBM Quantum; *hardware: unknown*; 2026-11-14",
+            "IBM Quantum; hardware:unknown; 2026-11-14",
+        ):
+            with self.subTest(bypass_val=bypass_val):
+                text = report_text(verdict="helpful-in-project", execution="physical QPU").replace(labelled, bypass_val)
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=text)
+                self.assertEqual(["QPU_DEVICE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        # Whole-component bold/italic wrappers around labeled placeholders cannot bypass QPU validation either.
+        for wrapped_val, expected_codes in (
+            ("**Provider: unknown**; **device: N/A**; **calibration date: 2026-11-14**", {"QPU_PROVIDER_REQUIRED", "QPU_DEVICE_REQUIRED"}),
+            ("**Provider: unknown**; **device: N/A**; 2026-11-14", {"QPU_PROVIDER_REQUIRED", "QPU_DEVICE_REQUIRED", "QPU_DATE_REQUIRED"}),
+        ):
+            with self.subTest(wrapped_val=wrapped_val):
+                bold_wrapped = report_text(verdict="helpful-in-project", execution="physical QPU").replace(
+                    labelled,
+                    wrapped_val,
+                )
+                self.use_report(verdict="helpful-in-project", execution="physical QPU", text=bold_wrapped)
+                self.assertEqual(expected_codes, self.codes())
+
+    def test_qpu_shots_reads_and_queue_time_edge_cases(self):
+        base = report_text(verdict="helpful-in-project", execution="physical QPU")
+        old_circuit = "- **Circuit details:** Depth 4; two-qubit gates; shots: 1024"
+
+        for bad_circuit in (
+            "Depth 4; 2 read errors",
+            "Depth 4; 2 read-only ancillas",
+            "Depth 4; 2-read-only ancillas",
+            "Depth 4; stage 1 read latency 500 ns",
+        ):
+            with self.subTest(bad_circuit=bad_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {bad_circuit}"),
+                )
+                self.assertEqual(["QPU_SHOTS_REQUIRED"], [issue.code for issue in self.validate()])
+
+        for good_circuit in (
+            "Depth 4; shots per Pauli term: 4096",
+            "Depth 4; reads per QUBO instance: 1000",
+        ):
+            with self.subTest(good_circuit=good_circuit):
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_circuit, f"- **Circuit details:** {good_circuit}"),
+                )
+                self.assertValid()
+
+        old_row = "| Wall-clock time (include queue time) | 1.0 s; queue: 2.0 s | 1.0 s | <= 1.0 s | Synthetic timing |"
+        for bad_queue in (
+            "1.0 s; queue: 12:30 UTC",
+            "1.0 s; queue: 12:30 PM",
+            "1.0 s; queue: 12:30 AM",
+            "1.0 s; queue: 12:30:00 UTC",
+            "1.0 s; queue: 12:30 PT",
+            "1.0 s; queue: 12:30 ET",
+            "1.0 s; queue: 12:30 - 12:35 UTC",
+            "1.0 s; queue: 12:30–12:35 PM",
+            "12:30 UTC in queue",
+            "12:30 PM queue",
+            "10 s queue: 12:30 UTC",
+            "10 s queue: 12:30 PM",
+            "10 s queue time median: unknown",
+            "10 s queue time (median): unknown",
+            "10 s queue time (median): N/A",
+            "10 s queue time median: 12:30 UTC",
+            "10 s queue time (median): 12:30 PM",
+        ):
+            with self.subTest(bad_queue=bad_queue):
+                new_row = f"| Wall-clock time (include queue time) | {bad_queue} | 1.0 s | <= 1.0 s | Synthetic timing |"
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_row, new_row),
+                )
+                self.assertEqual(["QPU_QUEUE_REQUIRED"], [issue.code for issue in self.validate()])
+
+        for good_queue in (
+            "1.0 s; queue: 1e-3 s",
+            "1.0 s; queue: 2.5e-2 s",
+            "1.0 s; queue time of 2.0 s",
+            "1.0 s; queue time median: 2.0 s",
+            "2 s queue time: see log",
+            "2 s queue time (not billed)",
+            "2 s in queue (unknown reason)",
+            "1.0 s; queue: 02:15 (est.)",
+        ):
+            with self.subTest(good_queue=good_queue):
+                new_row = f"| Wall-clock time (include queue time) | {good_queue} | 1.0 s | <= 1.0 s | Synthetic timing |"
+                self.use_report(
+                    verdict="helpful-in-project",
+                    execution="physical QPU",
+                    text=base.replace(old_row, new_row),
+                )
+                self.assertValid()
+
+    def test_duplicate_placeholder_and_placeholder_other_metric_row_and_case_sensitivity(self):
+        # Duplicate empty-ledger placeholders emit DUPLICATE_INDEX_ROW, never MISSING_PLACEHOLDER.
+        self.index.write_text(index_text(PLACEHOLDER, PLACEHOLDER), encoding="utf-8")
+        self.assertEqual(["DUPLICATE_INDEX_ROW"], [issue.code for issue in self.validate()])
+
+        # Direct validate_index() also emits DUPLICATE_INDEX_ROW for duplicates and MISSING_PLACEHOLDER for zero.
+        p1 = IndexEntry("—", "—", "No experiment runs recorded", "—", "—", "—", 5)
+        p2 = IndexEntry("—", "—", "No experiment runs recorded", "—", "—", "—", 6)
+        self.assertEqual(
+            ["DUPLICATE_INDEX_ROW"],
+            [issue.code for issue in validate_index(self.index, [p1, p2], [], self.root)],
+        )
+        self.assertEqual(
+            ["MISSING_PLACEHOLDER"],
+            [issue.code for issue in validate_index(self.index, [], [], self.root)],
+        )
+
+        # Other project-specific measure with all four cells as placeholder tokens fails TEMPLATE_PLACEHOLDER.
+        old_other = "| Other project-specific measure | measured | baseline | threshold | Synthetic note |"
+        for placeholder_row in (
+            "| Other project-specific measure | — | — | — | — |",
+            "| Other project-specific measure | N/A | N/A | N/A | N/A |",
+            "| Other project-specific measure | TBD | TBD | TBD | TBD |",
+            "| Other project-specific measure | - | - | - | - |",
+            "| Other project-specific measure | unknown | N/A | TBD | — |",
+        ):
+            with self.subTest(placeholder_row=placeholder_row):
+                text = report_text(verdict="helpful-in-project").replace(old_other, placeholder_row)
+                self.use_report(verdict="helpful-in-project", text=text)
+                self.assertEqual(["TEMPLATE_PLACEHOLDER"], [issue.code for issue in self.validate()])
+
+        # At least one concrete cell in Other project-specific measure passes.
+        partial_other = report_text(verdict="planned").replace(
+            "| Other project-specific measure | unknown | baseline | threshold | Synthetic note |",
+            "| Other project-specific measure | unknown | unknown | <= 2% gap | N/A |",
+        )
+        self.use_report(verdict="planned", text=partial_other)
+        self.assertValid()
+
+        # Planned ideal/noisy simulator permits unknown hardware, while executed rejects it.
+        for execution in ("ideal simulator", "noisy simulator"):
+            with self.subTest(execution=execution, verdict="planned"):
+                text = report_text(verdict="planned", execution=execution).replace(
+                    "- **Provider, device, and device/calibration date:** N/A",
+                    "- **Provider, device, and device/calibration date:** unknown",
+                )
+                self.use_report(verdict="planned", execution=execution, text=text)
+                self.assertValid()
+
+        # Verdict and Execution type are exact-case (while Project decision is case-insensitive).
+        self.use_report(text=report_text().replace("- **Verdict:** planned", "- **Verdict:** Planned"))
+        self.assertIn("INVALID_VERDICT", self.codes())
+        self.use_report(text=report_text().replace("- **Execution type:** ideal simulator", "- **Execution type:** Ideal Simulator"))
+        self.assertIn("INVALID_EXECUTION", self.codes())
+
+    def test_crlf_files_and_end_to_end_classical_gpu_simulation_fixture(self):
+        # CRLF line endings in both report and index validate cleanly.
+        crlf_report = (
+            report_text(verdict="helpful-in-project")
+            .replace(
+                "- **Reproduction command / notebook:** python synthetic_example.py",
+                "- **Reproduction command / notebook:**\n  - Run:\n    ```sh\n    python3 synthetic_example.py\n    ```",
+            )
+            .replace("\n", "\r\n")
+        )
+        crlf_index = index_text(index_row("case-1", verdict="helpful-in-project")).replace("\n", "\r\n")
+        (self.experiments / "case-1.md").write_bytes(crlf_report.encode("utf-8"))
+        self.index.write_bytes(crlf_index.encode("utf-8"))
+        self.assertValid()
+
+        # End-to-end realistic classical GPU simulation fixture (noisy GPU run + per-experiment artifacts subdir).
+        (self.experiments / "case-1.md").unlink()
+        exp_id = "EXP-GPU-001"
+        artifact_dir = self.experiments / exp_id
+        artifact_dir.mkdir()
+        (artifact_dir / "run_gpu_qaoa.py").write_text("print('synthetic')\n", encoding="utf-8")
+        (artifact_dir / "notes.md").write_text("# Unvalidated artifact note\n", encoding="utf-8")
+        (artifact_dir / "metrics.json").write_text('{"gap": 0.012}\n', encoding="utf-8")
+
+        gpu_report = f"""# GPU-accelerated noisy QAOA benchmark
+
+## Record
+
+- **ID:** {exp_id}
+- **Date (UTC):** 2026-12-26
+- **Project:** robotics-qubo
+- **Project revision / commit:** deadbeef1234
+- **Owner or agent contributors:** Agent-assisted benchmark; synthetic fixture
+- **Human review:** not reviewed
+- **Verdict:** worked-no-advantage
+
+## Project question and hypothesis
+
+- **Project task:** Solve a 16-variable task-assignment QUBO for grasp sequencing.
+- **Current classical method:** SciPy MILP / simulated annealing baseline on CPU.
+- **Hypothesis:** Depth-2 QAOA under realistic depolarizing noise may match heuristic solution quality faster.
+- **Success threshold:** Optimality gap <= 1% and wall-clock <= 0.5 s on 16-variable instances.
+- **Why quantum is a candidate:** QAOA targets structured combinatorial QUBO formulations directly.
+
+## Method and execution
+
+- **Algorithm / model:** QAOA (p=2) with COBYLA outer optimizer
+- **Execution type:** classical GPU simulation
+- **Framework and version:** cuQuantum / PennyLane Lightning GPU 0.39.0
+- **Provider, device, and device/calibration date:** Google Colab; NVIDIA A100-SXM4-80GB; calibration date: N/A
+- **Problem size:** 16 qubits, 16 binary variables, 48 quadratic couplings
+- **Circuit details:** Depth 18, 96 two-qubit gates, 4096 shots; depolarizing noise model (1q p=0.001, 2q p=0.01) simulated on GPU.
+- **Input and evaluation data:** Synthetic 20-instance benchmark suite (seed 20261226, SHA-256 recorded in artifacts).
+- **Reproduction command / notebook:**
+  - Run from repository root:
+    ```sh
+    python3 experiments/{exp_id}/run_gpu_qaoa.py --seed 20261226
+    ```
+
+## Baseline and measurements
+
+| Metric | Quantum result | Classical baseline | Useful threshold | Notes / uncertainty |
+| --- | --- | --- | --- | --- |
+| Task quality / validity | 1.2% mean optimality gap | 0.0% exact MILP gap | <= 1.0% gap | 20 synthetic instances |
+| Wall-clock time (include queue time) | 4.8 s (GPU sim; no QPU queue) | 0.04 s (8-core CPU) | <= 0.5 s | Excludes Colab cold start |
+| Compute or provider cost | 0.12 USD (Colab compute units) | 0.00 USD (local CPU) | <= 0.05 USD | Estimated unit rate |
+| Reliability / run-to-run variation | std 0.4% across 5 seeds | deterministic (0.0% std) | std <= 0.5% | Shot and noise variance |
+
+## Results
+
+- **Execution outcome:** Completed all 20 instances on Colab A100 with saved JSON logs.
+- **Task-validity outcome:** All returned bitstrings satisfied task-assignment constraints.
+- **Comparison outcome:** Did not meet the <= 1.0% gap or <= 0.5 s wall-clock thresholds against exact MILP.
+- **Artifacts:**
+  - Script: `experiments/{exp_id}/run_gpu_qaoa.py`
+  - Raw metrics: `experiments/{exp_id}/metrics.json`
+  - Notes: `experiments/{exp_id}/notes.md`
+- **Limitations:** Classical GPU simulation with simplified depolarizing noise; small 16-variable problem regime.
+
+## Decision
+
+- **Project decision:** defer
+- **Reason:** Classical MILP solved all 16-variable instances optimally 100x faster at zero marginal cost.
+- **What would change the decision:** Larger structured instances where exact MILP exceeds 10 s and QAOA gap stays <= 1%.
+- **Next step and owner:** Owner decides whether to test larger instances or close the line of inquiry.
+"""
+        self.write_report(exp_id, gpu_report)
+        self.index.write_text(
+            index_text(
+                index_row(
+                    exp_id,
+                    project="robotics-qubo",
+                    execution="classical GPU simulation",
+                    verdict="worked-no-advantage",
+                    question="Does noisy GPU-simulated QAOA beat classical MILP on 16-variable grasp QUBOs?",
+                )
+            ),
+            encoding="utf-8",
+        )
+        self.assertValid()
 
 
 class CliTests(RepositoryTestCase):
