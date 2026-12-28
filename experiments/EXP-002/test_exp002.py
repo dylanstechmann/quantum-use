@@ -251,7 +251,8 @@ class RunnerTests(unittest.TestCase):
         instances = {i.instance_id: i for i in problem.load_evaluation()[4]}
         for record in stored["records"]:
             instance = instances[record["id"]]
-            self.assertEqual(set(record["quantum"]), {f"{m}/{p}/p{d}" for m in run.MIXERS for p in run.PROTOCOLS for d in run.DEPTHS})
+            names = {f"{m}/{p}/p{d}" for m in run.MIXERS for p in run.PROTOCOLS for d in run.DEPTHS}
+            self.assertEqual(set(record["quantum"]), names)
             for name, cell in record["quantum"].items():
                 energies = cell["runs"]["expected_energy"]
                 if "per-instance" in name:
@@ -288,7 +289,8 @@ class RunnerTests(unittest.TestCase):
         return {"thresholds": {"sample_efficiency": ratio <= 0.5, "feasibility": feasible >= 0.5}}
 
     def test_decision_needs_one_configuration_to_hold_at_every_size(self):
-        split = {"a": {"4": self.scored(0.1, 1), "8": self.scored(0.9, 1)}, "b": {"4": self.scored(0.9, 1), "8": self.scored(0.1, 1)}}
+        good, bad = self.scored(0.1, 1), self.scored(0.9, 1)
+        split = {"a": {"4": good, "8": bad}, "b": {"4": bad, "8": good}}
         self.assertEqual(run.decide({"quantum": split}), "defer")
         invalid = {"c": {"4": self.scored(0.1, 0.2), "8": self.scored(0.1, 1)}}
         self.assertEqual(run.decide({"quantum": invalid}), "defer")
@@ -368,6 +370,154 @@ class RobustnessTests(unittest.TestCase):
         expected = 1 - ((1 - 0.01 ** (1 / 20)) / 0.5) ** (1 / 100)
         self.assertAlmostEqual(robustness.largest_gate_error([0.5], [100], [40.0]), expected)
         self.assertIsNone(robustness.largest_gate_error([0.1], [100], [40.0]))
+
+
+def report_tables(summary: dict, checks: dict, counts: list[dict]) -> list[str]:
+    """Results tables for EXP-002.md, generated from the receipts so the report cannot drift from them."""
+    sizes = list(summary["classical"])
+
+    def table(title: str, rows: list[list[str]]) -> str:
+        header = [title, *(f"n = {n}" for n in sizes)]
+        return "\n".join("| " + " | ".join(row) + " |" for row in (header, ["---"] * len(header), *rows))
+
+    primary = []
+    for name, cells in summary["quantum"].items():
+        row = [f"`{name}`"]
+        for cell in map(cells.get, sizes):
+            if cell is None:
+                row.append("not run")
+                continue
+            low, high = cell["ratio_interval_95"]
+            valid = f"; {100 * cell['mean_feasible_shot_rate']:.0f}% valid" if name.startswith("xy") else ""
+            row.append(f"{cell['median_ratio_to_local_search']:.2f} [{low:.2f}, {high:.2f}]{valid}")
+        primary.append(row)
+
+    classical, quantum = summary["classical"].values(), summary["quantum"]["swap/transferred/p3"].values()
+    no_repeats = [np.median([row["no_repeat_candidates"] for row in counts if row["n"] == int(n)]) for n in sizes]
+    medians = (
+        ("Random sampling, candidates", [row["median_candidates"] for row in summary["random"].values()], ",.0f"),
+        ("Local search, candidates", [row["local_search_median_candidates"] for row in classical], ",.0f"),
+        ("Local search without repeats, candidates", no_repeats, ",.0f"),
+        ("`swap/transferred/p3`, shots", [row["median_candidates"] for row in quantum], ",.0f"),
+        ("Enumeration, ms", [1e3 * row["enumeration"]["median_time_s"] for row in classical], ",.1f"),
+        ("HiGHS, ms", [1e3 * row["highs"]["median_time_s"] for row in classical], ",.1f"),
+        ("CP-SAT, ms", [1e3 * row["cpsat"]["median_time_s"] for row in classical], ",.1f"),
+    )
+    reference = [[label, *(format(value, style) for value in values)] for label, values, style in medians]
+
+    def ratios(name: str, key: str) -> list[str]:
+        return [f"{row[key]:.2f}" for row in checks[name]["sizes"].values()]
+
+    best = "swap/transferred/p3"
+    robustness = [
+        ["Preregistered count", *ratios(best, "preregistered")],
+        ["1. No repeats", *ratios(best, "no_repeats")],
+        ["2. Cost layers", *ratios(best, "cost_layers")],
+        ["3. Both", *ratios(best, "both")],
+        ["4. Training", *ratios(best, "with_training")],
+        ["5. Largest gate error", *(f"{row['largest_gate_error']:.1e}" for row in checks[best]["sizes"].values())],
+        ["3. Both, for `swap/per-instance/p2`", *ratios("swap/per-instance/p2", "both")],
+        ["3. Both, for `swap/per-instance/p3`", *ratios("swap/per-instance/p3", "both")],
+    ]
+    return [
+        table("Median ratio to local search [95% interval]", primary),
+        table("Median per instance", reference),
+        table(f"Check, for `{best}`", robustness),
+    ]
+
+
+class ReceiptTests(unittest.TestCase):
+    """The committed results must follow from the frozen inputs, and the report must cite them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tuning_bytes = run.TUNING_PATH.read_bytes()
+        cls.result_bytes = (EXP_DIR / "results.json").read_bytes()
+        cls.tuning, cls.receipt = json.loads(cls.tuning_bytes), json.loads(cls.result_bytes)
+        cls.report = (EXP_DIR.parent / "EXP-002.md").read_text(encoding="utf-8")
+
+    def assert_same(self, actual, expected):
+        """Equal, except that floats may differ by the rounding seen between machines."""
+        if isinstance(expected, dict):
+            self.assertEqual(actual.keys(), expected.keys())
+            for key in expected:
+                self.assert_same(actual[key], expected[key])
+        elif isinstance(expected, list):
+            self.assertEqual(len(actual), len(expected))
+            for pair in zip(actual, expected):
+                self.assert_same(*pair)
+        elif isinstance(expected, float):
+            self.assertTrue(math.isclose(actual, expected, rel_tol=1e-9), (actual, expected))
+        else:
+            self.assertEqual(actual, expected)
+
+    def test_report_cites_the_exact_inputs_and_outputs(self):
+        for raw in (self.tuning_bytes, self.result_bytes, problem.INSTANCES_PATH.read_bytes()):
+            self.assertIn(problem.sha256_bytes(raw), self.report)
+        self.assertEqual(self.receipt["tuning_sha256"], problem.sha256_bytes(self.tuning_bytes))
+        current = {name: problem.sha256_bytes((EXP_DIR / name).read_bytes()) for name in run.SOURCE_FILES}
+        for stage in (self.tuning, self.receipt):
+            self.assertFalse(stage["provenance"]["git_uncommitted_changes"])
+            self.assertEqual(stage["provenance"]["instances_sha256"], problem.INSTANCES_SHA256)
+            self.assertIn(stage["provenance"]["git_commit"], self.report)
+            self.assertEqual(stage["provenance"]["source_sha256"], current)
+
+    def test_summary_and_decision_follow_from_the_records(self):
+        records = self.receipt["records"]
+        self.assertEqual([r["n"] for r in records], [n for n in problem.SIZES for _ in range(20)])
+        self.assert_same(run.summarize(records), self.receipt["summary"])
+        self.assertEqual(run.decide(self.receipt["summary"]), self.receipt["decision_rule_outcome"])
+        self.assertIn(f"- **Project decision:** {self.receipt['decision_rule_outcome']}\n", self.report)
+
+    def test_robustness_checks_follow_from_the_receipt(self):
+        raw = (EXP_DIR / "robustness.json").read_bytes()
+        checks = json.loads(raw)
+        self.assertIn(problem.sha256_bytes(raw), self.report)
+        self.assertEqual(checks["results_sha256"], problem.sha256_bytes(self.result_bytes))
+        self.assertEqual(checks["script_sha256"], problem.sha256_bytes((EXP_DIR / "robustness.py").read_bytes()))
+        self.assertFalse(checks["provenance"]["git_uncommitted_changes"])
+        self.assertEqual([row["id"] for row in checks["records"]], [row["id"] for row in self.receipt["records"]])
+        counts = [row["no_repeat_candidates"] for row in checks["records"]]
+        self.assert_same(robustness.summarize(self.receipt["records"], counts), checks["summary"])
+        for table in report_tables(self.receipt["summary"], checks["summary"], checks["records"]):
+            self.assertIn(table, self.report)
+        rule = self.tuning["classical"]["local_search"]["4"]["rule"]
+        for index, instance in enumerate(problem.load_evaluation()[4]):
+            self.assertEqual(robustness.no_repeat_candidates(instance, index, rule), counts[index])
+
+    def test_recorded_assignments_and_optima_are_correct(self):
+        suites = problem.load_evaluation()
+        instances = [instance for n in problem.SIZES for instance in suites[n]]
+        for instance, record in zip(instances, self.receipt["records"], strict=True):
+            self.assertEqual(instance.instance_id, record["id"])
+            costs = problem.assignment_costs(instance, problem.permutation_states(instance.n))
+            self.assertEqual(record["optimum"], int(costs.min()))
+            self.assertAlmostEqual(record["random"]["p_optimum"], float(np.mean(costs == costs.min())))
+            rule = self.tuning["classical"]["local_search"][str(instance.n)]["rule"]
+            self.assert_same(problem.local_search(costs, instance.n, rule), record["local_search"])
+            for solution in record["exact"].values():
+                self.assertEqual(problem.objective(instance, solution["tasks"]), solution["objective"])
+                self.assertEqual(solution["objective"], record["optimum"])
+            for sampler in (record["random"], *record["quantum"].values()):
+                for tasks, value in zip(sampler["runs"]["tasks"], sampler["runs"]["objective"], strict=True):
+                    if tasks is not None:
+                        self.assertEqual(sorted(tasks), list(range(instance.n)))
+                        self.assertEqual(problem.objective(instance, tasks), value)
+
+    def test_recorded_angles_reproduce_the_recorded_probabilities(self):
+        suites = problem.load_evaluation()
+        for n, step in ((4, 1), (5, 1), (6, 4), (7, 4), (8, 10)):
+            records = [r for r in self.receipt["records"] if r["n"] == n]
+            for instance, record in list(zip(suites[n], records, strict=True))[::step]:
+                for name, cell in record["quantum"].items():
+                    mixer, protocol, depth = name.split("/")
+                    settings = self.tuning["angles"][mixer][str(n)]
+                    prepared = ansatz.Ansatz(instance, mixer, settings["penalty"])
+                    hit = float(prepared.probabilities(np.array(cell["params"]))[prepared.optimal].sum())
+                    recorded = cell["runs"]["p_optimum"][cell["selected_run"]]
+                    self.assertTrue(math.isclose(hit, recorded, rel_tol=1e-5), f"{record['id']} {name}")
+                    if protocol == "transferred":
+                        np.testing.assert_allclose(cell["params"], settings["params"][depth[1:]], rtol=1e-8)
 
 
 if __name__ == "__main__":

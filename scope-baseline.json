@@ -8,10 +8,11 @@
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
     "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
     "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
+    "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "3fb435dfd6a49fa8b6361b8c959f0d8a30968a52",
+  "head_commit_at_generation": "ca37eedb314bbdeb4ced5d09d9fefd027e29e50e",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -21,7 +22,7 @@
     "EXP-002": {
       "execution": "ideal simulator",
       "project": "robotics-assignment-qubo",
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -43,9 +44,9 @@
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "d0aba83406dce3d00905255b9bc1092a9aa8699fe42a84f3e4feef8213e0c515",
+    "CANDIDATES.md": "9d3541b0fb5d42372a54a1dff1145407fb24c7ebc12293291da1ad6b76a0c8b2",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "7d8c3df0ba29630d4b6444630d14c287a38ed68d4918c9023b1f94fade094501",
+    "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
     "README.md": "cc6df709fb080ea77aa33263634dfc8da641793eaa799efa0bb679731236acba",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -55,15 +56,16 @@
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
     "experiments/EXP-001/run_exp001.py": "da6580a8740fe2dbbc474b03a0aa8ffd4774955c45abb5646000611747b9f154",
     "experiments/EXP-001/test_exp001.py": "6e316be40d3fcbc9a60b2973f24518cec192f7315003eee568303e9822e1c759",
-    "experiments/EXP-002.md": "1bc6e660f22643f5d467f74e345fc49a36a7f5bf2be30408fd37de8cb972c362",
+    "experiments/EXP-002.md": "d4ccf36a00fd1f6d98d4c86194d4469af298e729c3f2905f14254c2ba3d9ee58",
     "experiments/EXP-002/exp002_ansatz.py": "d82090c6bb2d4b2ba4fb187c6a2c9fd9239600483ed80ed47654b5152ae62377",
     "experiments/EXP-002/exp002_problem.py": "1c6823e755fbad828efb6d4c786859edd54f3b424db565243b1a16145b618a89",
     "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
     "experiments/EXP-002/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
     "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
+    "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
     "experiments/EXP-002/robustness.py": "fcc878eb57b0810835f668fadab31f1324fbe06e98e6a6004a69adee866ac674",
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
-    "experiments/EXP-002/test_exp002.py": "dd6ce7ab3298026179233c0a58a2379040f0290734965f14952d0ee013be3c29",
+    "experiments/EXP-002/test_exp002.py": "a7aafa8313a74b3d2c322a409610fadde4ad25c9b92420a5dffb79ef54c7d0c7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
@@ -108,10 +110,13 @@
       "verdict": "worked-no-advantage"
     },
     "experiments/EXP-002.md": {
-      "change_decision_length": 7,
+      "change_decision_length": 261,
       "claimed_hashes": [
+        "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
         "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
-        "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146"
+        "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
+        "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
+        "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba"
       ],
       "execution_type": "ideal simulator",
       "headings": [
@@ -125,13 +130,13 @@
         "Decision"
       ],
       "human_review": "not reviewed",
-      "limitations_length": 301,
+      "limitations_length": 826,
       "preregistered_text": {
         "Hypothesis": "Circuits whose mixers preserve the assignment constraints remove the raw-feasibility failure seen in EXP-001, and at depth p <= 3 they then find an optimum with at most half as many scored candidate assignments as restarted swap local search, at every size up to n = 8.",
         "Success threshold": "One configuration (mixer, angle protocol, and depth) must meet both primary conditions at every size tested for its mixer: (1) the median over instances of the ratio [candidates needed for a 99% chance of an optimum, QAOA / local search] is <= 0.5, and (2) >= 50% of raw shots are valid assignments. The four thresholds carried over from EXP-001 (quality, time, cost, reliability) are scored for the same configurations and reported alongside."
       },
-      "project_decision": "unknown",
-      "sha256": "1bc6e660f22643f5d467f74e345fc49a36a7f5bf2be30408fd37de8cb972c362",
+      "project_decision": "continue research",
+      "sha256": "d4ccf36a00fd1f6d98d4c86194d4469af298e729c3f2905f14254c2ba3d9ee58",
       "thresholds": [
         "Median over instances of QAOA / local-search candidates for a 99% chance of an optimum <= 0.5 at every size",
         ">= 50% of raw shots are valid assignments at every size",
@@ -140,7 +145,7 @@
         "<= 0.00 USD marginal provider cost",
         "Standard deviation of the suite-mean gap across 5 runs <= 0.5 percentage points, with every run valid on every instance"
       ],
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "schema_version": 1,
@@ -369,7 +374,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-002/test_exp002.py": {
-      "assertions": 62,
+      "assertions": 97,
       "methods": [
         "test_swap_mixer_matches_ancilla_and_fredkin_circuit",
         "test_xy_mixer_matches_two_qubit_gate_circuit",
@@ -388,7 +393,12 @@
         "test_no_repeat_search_counts_each_assignment_once",
         "test_no_repeat_budget_never_exceeds_full_enumeration",
         "test_stricter_accounting",
-        "test_largest_gate_error"
+        "test_largest_gate_error",
+        "test_report_cites_the_exact_inputs_and_outputs",
+        "test_summary_and_decision_follow_from_the_records",
+        "test_robustness_checks_follow_from_the_receipt",
+        "test_recorded_assignments_and_optima_are_correct",
+        "test_recorded_angles_reproduce_the_recorded_probabilities"
       ],
       "skip_markers": 0
     },
