@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -260,6 +262,30 @@ class ExportLedgerSummaryTests(unittest.TestCase):
         self.assertIn("symbolic link", stderr)
         self.assertFalse(out_path.exists())
 
+    def test_symlink_parent_and_non_regular_output_are_rejected(self) -> None:
+        output_dir = self.root / "outputs"
+        output_dir.mkdir()
+        out_path = output_dir / "summary.json"
+        original_is_symlink = Path.is_symlink
+
+        def fake_is_symlink(path_self: Path) -> bool:
+            if path_self == output_dir:
+                return True
+            return original_is_symlink(path_self)
+
+        with mock.patch.object(Path, "is_symlink", fake_is_symlink):
+            code, _, stderr = self.run_cli("--out", str(out_path))
+        self.assertEqual(code, 2)
+        self.assertIn("parent directory", stderr)
+        self.assertFalse(out_path.exists())
+
+        directory_target = self.root / "already_a_directory"
+        directory_target.mkdir()
+        code, _, stderr = self.run_cli("--out", str(directory_target), "--force")
+        self.assertEqual(code, 2)
+        self.assertIn("not a regular file", stderr)
+        self.assertTrue(directory_target.is_dir())
+
     def test_malformed_scope_baseline_fails_closed(self) -> None:
         _write(self.root, "scope-baseline.json", '{"schema_version": 1, "schema_version": 1}')
         code, stdout, stderr = self.run_cli()
@@ -311,6 +337,63 @@ class ExportLedgerSummaryTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(stdout, "")
         self.assertIn("symbolic link", stderr)
+
+    def test_input_lstat_symlink_fails_closed(self) -> None:
+        original_lstat = Path.lstat
+
+        def fake_lstat(path_self: Path):
+            if path_self.name == "CANDIDATES.md":
+                return mock.Mock(st_mode=stat.S_IFLNK | 0o777)
+            return original_lstat(path_self)
+
+        with mock.patch.object(Path, "is_symlink", return_value=False), mock.patch.object(Path, "lstat", fake_lstat):
+            code, stdout, stderr = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("symbolic link", stderr)
+
+    def test_candidates_file_without_table_fails_closed(self) -> None:
+        _write(self.root, "CANDIDATES.md", "# Candidate questions\n\nNo table yet.\n")
+        code, stdout, stderr = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("no candidate table found", stderr)
+
+    def test_short_writes_are_completed(self) -> None:
+        out_path = self.root / "summary.json"
+        real_write = os.write
+
+        def short_write(fd: int, data: bytes | bytearray | memoryview) -> int:
+            return real_write(fd, bytes(data)[:7])
+
+        with mock.patch.object(els.os, "write", side_effect=short_write):
+            code, _, stderr = self.run_cli("--out", str(out_path))
+        self.assertEqual(code, 0, msg=stderr)
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema_id"], els.SCHEMA_ID)
+
+    def test_failed_write_cleans_up_or_preserves_existing_summary(self) -> None:
+        out_path = self.root / "summary.json"
+        code, _, stderr = self.run_cli("--out", str(out_path))
+        self.assertEqual(code, 0, msg=stderr)
+        original = out_path.read_text(encoding="utf-8")
+
+        failure = OSError("simulated disk full")
+        with mock.patch.object(els.os, "write", side_effect=failure):
+            code, stdout, stderr = self.run_cli("--out", str(out_path), "--force")
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("simulated disk full", stderr)
+        self.assertEqual(out_path.read_text(encoding="utf-8"), original)
+        self.assertEqual(list(self.root.glob(".summary.json.*.tmp")), [])
+
+        new_path = self.root / "new-summary.json"
+        with mock.patch.object(els.os, "write", side_effect=failure):
+            code, stdout, stderr = self.run_cli("--out", str(new_path))
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("simulated disk full", stderr)
+        self.assertFalse(new_path.exists())
 
     def test_invalid_cli_flag_combinations_exit_two(self) -> None:
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:

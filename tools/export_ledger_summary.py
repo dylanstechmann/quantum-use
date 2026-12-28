@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -180,7 +181,7 @@ def _parse_candidates(root: Path) -> list[dict[str, str]]:
             if candidate:
                 rows.append({"candidate": candidate, "project": project})
         return rows
-    return []
+    raise SummaryExportError(f"{CANDIDATES_FILENAME}: no candidate table found")
 
 
 def _summarize_scope_baseline(root: Path) -> dict[str, Any]:
@@ -337,6 +338,31 @@ def render_summary(summary: dict[str, Any]) -> str:
     return json.dumps(summary, indent=2, sort_keys=True) + "\n"
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    offset = 0
+    while offset < len(data):
+        written = os.write(fd, data[offset:])
+        if written <= 0:
+            raise OSError("short write made no progress")
+        offset += written
+
+
+def _validate_existing_output(path: Path, *, force: bool) -> os.stat_result | None:
+    if path.is_symlink():
+        raise SummaryExportError(f"refusing to write to symbolic link: {path}")
+    try:
+        lstat_info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(lstat_info.st_mode):
+        raise SummaryExportError(f"refusing to write to symbolic link: {path}")
+    if not stat.S_ISREG(lstat_info.st_mode):
+        raise SummaryExportError(f"output path is not a regular file: {path}")
+    if not force:
+        raise SummaryExportError(f"refusing to overwrite existing file without --force: {path}")
+    return lstat_info
+
+
 def _write_output(path: Path, payload: str, *, force: bool) -> None:
     if path.is_symlink():
         raise SummaryExportError(f"refusing to write to symbolic link: {path}")
@@ -345,25 +371,64 @@ def _write_output(path: Path, payload: str, *, force: bool) -> None:
         raise SummaryExportError(f"refusing symbolic link parent directory: {parent}")
     if not parent.is_dir():
         raise SummaryExportError(f"output parent directory does not exist: {parent}")
-    if path.exists():
-        lstat_info = path.lstat()
-        if stat.S_ISLNK(lstat_info.st_mode):
-            raise SummaryExportError(f"refusing to write to symbolic link: {path}")
-        if not stat.S_ISREG(lstat_info.st_mode):
-            raise SummaryExportError(f"output path is not a regular file: {path}")
-        if not force:
-            raise SummaryExportError(f"refusing to overwrite existing file without --force: {path}")
+    existing = _validate_existing_output(path, force=force)
+    data = payload.encode("utf-8")
 
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    flags |= os.O_TRUNC if force else os.O_EXCL
+    if not force:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, flags, 0o644)
+        except OSError as error:
+            raise SummaryExportError(f"cannot write output file {path}: {error}") from error
+        try:
+            _write_all(fd, data)
+        except BaseException:
+            os.close(fd)
+            fd = -1
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        return
+
     try:
-        fd = os.open(path, flags, 0o644)
+        fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(parent))
+    except OSError as error:
+        raise SummaryExportError(f"cannot create temporary output file for {path}: {error}") from error
+    temporary = Path(temporary_name)
+    try:
+        try:
+            _write_all(fd, data)
+        finally:
+            os.close(fd)
+            fd = -1
+        if existing is not None:
+            os.chmod(temporary, stat.S_IMODE(existing.st_mode))
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            current = None
+        if current is not None:
+            if stat.S_ISLNK(current.st_mode) or path.is_symlink():
+                raise SummaryExportError(f"refusing to write to symbolic link: {path}")
+            if not stat.S_ISREG(current.st_mode):
+                raise SummaryExportError(f"output path is not a regular file: {path}")
+        os.replace(temporary, path)
+        temporary = None
     except OSError as error:
         raise SummaryExportError(f"cannot write output file {path}: {error}") from error
-    try:
-        os.write(fd, payload.encode("utf-8"))
     finally:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:

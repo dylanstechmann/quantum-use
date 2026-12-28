@@ -14,7 +14,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "25aa7778d516149ab294a7818464317f5c680197",
+  "head_commit_at_generation": "532260a200f88def19cabd0fe40f0371fdc2a5b2",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -56,7 +56,7 @@
     "EXPERIMENTS.md": "90173e24b6c0a6afc302b85efa7a966102496c8495752a0f0919dca4a994c0e0",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
     "README.md": "ff131c5adbc705e379a2e4091252ddd212b47168347d767ec93e07a440b677dd",
-    "ROADMAP.md": "670790e33f755a6c10a42584ec5d212a02377fe546ab62281480ad2214d900f7",
+    "ROADMAP.md": "cb46ce78b43f073716d73a47ca36388450e9ad680fd08e1353c5345cee7a5757",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -79,11 +79,11 @@
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
-    "tests/test_export_ledger_summary.py": "771df7cb2333663a1d544bd7147fbda5752ecb5be5b6cdb27451c1733ac8b8a9",
+    "tests/test_export_ledger_summary.py": "5c8a6958a959b6eafb040af7e907624ed7f810cb61984f4b883e98ec7a941513",
     "tests/test_scope_drift.py": "e7dec4f2c598922e5be9082476134490ddb77b339bf72d109fcf56969c12fbb3",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
     "tools/check_scope_drift.py": "9ae45aba8a9156c3b643b73f9953fc34459d213c582123794be25800717b0f6e",
-    "tools/export_ledger_summary.py": "0b4409ffa88192f5942599e8942b10e3aa8d9a18ae232f25cab12fc50b389275",
+    "tools/export_ledger_summary.py": "4017ca1e754fee7f5b073094cfc2f6bdc74265d787117f45576b35acd1a81fa8",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -451,15 +451,20 @@
       "skip_markers": 0
     },
     "tests/test_export_ledger_summary.py": {
-      "assertions": 66,
+      "assertions": 90,
       "methods": [
         "test_valid_ledger_exports_deterministic_summary",
         "test_invalid_ledger_fails_closed_and_writes_no_output",
         "test_out_no_overwrite_force_and_check_round_trip",
         "test_symlink_output_is_rejected_even_with_force",
+        "test_symlink_parent_and_non_regular_output_are_rejected",
         "test_malformed_scope_baseline_fails_closed",
         "test_valid_scope_baseline_metadata_is_summarized",
         "test_symlink_candidates_file_fails_closed",
+        "test_input_lstat_symlink_fails_closed",
+        "test_candidates_file_without_table_fails_closed",
+        "test_short_writes_are_completed",
+        "test_failed_write_cleans_up_or_preserves_existing_summary",
         "test_invalid_cli_flag_combinations_exit_two",
         "test_live_repository_exports_consistent_summary"
       ],

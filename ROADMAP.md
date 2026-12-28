@@ -8,7 +8,7 @@ Last updated: `2026-12-28` (AI-assisted draft; owner review pending).
 
 - **Executed experiments (both agent-run, `Human review: not reviewed`, verdict `worked-no-advantage`):**
   - [`EXP-001`](experiments/EXP-001.md): 16-qubit (4x4) Penalty-QUBO QAOA vs. `SciPy HiGHS` MILP (`Project decision: defer`).
-  - [`EXP-002`](experiments/EXP-002.md): Constraint-preserving `swap` and `xy` QAOA mixers on `n = 4..8` vs. tuned `OR-Tools CP-SAT`, `HiGHS`, and restarted local search (`Project decision: continue research` under the preregistered rule, with caveats: failed stricter candidate counting at `n = 4..7`, barely under `0.50` at `n = 8`, and simple two-qubit gate-error tolerance `1.2e-4` at `n = 8` is well below current hardware benchmarks).
+  - [`EXP-002`](experiments/EXP-002.md): Constraint-preserving `swap` and `xy` QAOA mixers on `n = 4..8` vs. tuned `OR-Tools CP-SAT`, `HiGHS`, and restarted local search (`Project decision: continue research` under the preregistered rule, with caveats: failed stricter candidate counting at `n = 4..7`, barely under `0.50` at `n = 8`, and its simple two-qubit gate-error tolerance `1.2e-4` at `n = 8` is tighter than the `7.9e-4` Helios average cited in `EXP-002` but close to a reported `8.4e-5` trapped-ion estimate).
 - **Preregistered next experiment (`planned`, not yet executed):**
   - [`EXP-003`](experiments/EXP-003.md): Noisy full-qubit circuit simulation (`n = 3, 4`) and zero-tuning extrapolated-angle scaling (`n = 9, 10`) under stricter accounting and a stronger classical tabu-search heuristic.
 - **Ledger and integrity tooling (Python 3.10+ stdlib-only):**
