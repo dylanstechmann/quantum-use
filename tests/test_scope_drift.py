@@ -466,6 +466,31 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("baseline-modified", stdout)
 
+    def test_shallow_clone_skips_history_ancestry_check(self):
+        self.init_repo()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "pre-baseline")
+        self.write_baseline()
+        self.git("add", csd.BASELINE_FILENAME)
+        self.git("commit", "-q", "-m", "baseline")
+        with tempfile.TemporaryDirectory() as clone_parent:
+            clone = Path(clone_parent) / "clone"
+            cloned = subprocess.run(
+                ["git", "clone", "-q", "--depth", "1", self.root.as_uri(), str(clone)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(cloned.returncode, 0, msg=cloned.stderr)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = csd.main(["--root", str(clone)])
+            self.assertEqual(code, 0, msg=stdout.getvalue() + stderr.getvalue())
+            self.assertIn("history-check-skipped", stdout.getvalue())
+
     def test_rewritten_history_fails(self):
         self.init_repo()
         self.git("add", ".")

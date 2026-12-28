@@ -848,14 +848,32 @@ def check_repository(root: Path, baseline: dict, ref_label: str = BASELINE_FILEN
     if recorded_head:
         inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
         if inside is not None and inside.returncode == 0 and inside.stdout.strip() == "true":
-            ancestor = _git(root, ["merge-base", "--is-ancestor", recorded_head, "HEAD"])
-            if ancestor is not None and ancestor.returncode != 0:
+            shallow = _git(root, ["rev-parse", "--is-shallow-repository"])
+            if shallow is not None and shallow.returncode == 0 and shallow.stdout.strip() == "true":
                 _finding(
                     findings,
-                    "fail",
-                    "history-rewritten",
-                    f"baseline commit {recorded_head[:12]} is not an ancestor of HEAD ({ref_label})",
+                    "review",
+                    "history-check-skipped",
+                    f"shallow clone: skipped ancestry check for baseline commit {recorded_head[:12]}",
                 )
+            else:
+                present = _git(root, ["cat-file", "-e", f"{recorded_head}^{{commit}}"])
+                if present is None or present.returncode != 0:
+                    _finding(
+                        findings,
+                        "fail",
+                        "history-rewritten",
+                        f"baseline commit {recorded_head[:12]} is missing from git history ({ref_label})",
+                    )
+                else:
+                    ancestor = _git(root, ["merge-base", "--is-ancestor", recorded_head, "HEAD"])
+                    if ancestor is not None and ancestor.returncode != 0:
+                        _finding(
+                            findings,
+                            "fail",
+                            "history-rewritten",
+                            f"baseline commit {recorded_head[:12]} is not an ancestor of HEAD ({ref_label})",
+                        )
     return findings
 
 
