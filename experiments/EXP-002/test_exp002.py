@@ -22,6 +22,7 @@ import numpy as np  # noqa: E402
 
 import exp002_ansatz as ansatz  # noqa: E402
 import exp002_problem as problem  # noqa: E402
+import robustness  # noqa: E402
 import run_exp001 as exp001  # noqa: E402
 
 
@@ -317,6 +318,56 @@ class RunnerTests(unittest.TestCase):
                     run.main(argv)
                 self.assertEqual(raised.exception.code, 2)
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+
+class RobustnessTests(unittest.TestCase):
+    """Counting rules of the added checks, against examples worked out by hand."""
+
+    def test_no_repeat_search_counts_each_assignment_once(self):
+        values = [5, 4, 3, 2, 1, 6]  # assignment 4 is the optimum
+        neighbours = [[1, 2], [0, 5], [0, 3], [2, 4], [3], [1]]
+        # first: 0, 1 (better, taken), 5; restart 5 is skipped because it was scored; then 2, 3, 4.
+        self.assertEqual(robustness.distinct_scored(values, neighbours, [0, 5, 2], "first"), 6)
+        # best: 0, then both 1 and 2 are scored and 2 is taken; then 3 and 4.
+        self.assertEqual(robustness.distinct_scored(values, neighbours, [0, 5, 2], "best"), 5)
+        self.assertEqual(robustness.distinct_scored(values, neighbours, [4], "first"), 1)
+        with self.assertRaises(ValueError):
+            robustness.distinct_scored(values, neighbours, [0], "first")
+
+    def test_no_repeat_budget_never_exceeds_full_enumeration(self):
+        for n, instances in list(problem.load_tuning().items())[:2]:
+            for index, instance in enumerate(instances):
+                budget = robustness.no_repeat_candidates(instance, index, "first", searches=200)
+                self.assertTrue(1 <= budget <= math.factorial(n))
+
+    def test_stricter_accounting(self):
+        def record(p_optimum, local, trained):
+            runs = {"p_optimum": [0.0, p_optimum], "training_evaluations": trained}
+            cell = {"selected_run": 1, "two_qubit_gates": 100, "runs": runs}
+            return {"n": 4, "local_search": {"candidates_to_99": local}, "quantum": {"swap/per-instance/p3": cell}}
+
+        shots = [math.log(0.01) / math.log(0.5), math.log(0.01) / math.log(0.9)]
+        records = [record(0.5, 40.0, [3, 4]), record(0.1, 100.0, [5, 6])]
+        row = robustness.summarize(records, [20, 50])["swap/per-instance/p3"]
+        expected = {
+            "preregistered": shots[0] / 40 + shots[1] / 100,
+            "no_repeats": shots[0] / 20 + shots[1] / 50,
+            "cost_layers": 4 * (shots[0] / 40 + shots[1] / 100),
+            "both": 4 * (shots[0] / 20 + shots[1] / 50),
+            "with_training": (shots[0] + 7) / 40 + (shots[1] + 11) / 100,
+        }
+        for check, total in expected.items():
+            self.assertAlmostEqual(row["sizes"]["4"][check], total / 2, msg=check)
+        self.assertEqual(
+            row["passes_at_every_size"],
+            {"no_repeats": False, "cost_layers": False, "both": False, "with_training": True},
+        )
+
+    def test_largest_gate_error(self):
+        # A ratio of 0.5 against 40 candidates needs 20 shots, so p = 0.5 may shrink to 1 - 0.01 ** (1 / 20).
+        expected = 1 - ((1 - 0.01 ** (1 / 20)) / 0.5) ** (1 / 100)
+        self.assertAlmostEqual(robustness.largest_gate_error([0.5], [100], [40.0]), expected)
+        self.assertIsNone(robustness.largest_gate_error([0.1], [100], [40.0]))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "811e4dfc160745049a9ba0bdc1ab36236d32a694",
+  "head_commit_at_generation": "5275e843388a616a2f2df10fcf3502022703c895",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -54,13 +54,14 @@
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
     "experiments/EXP-001/run_exp001.py": "da6580a8740fe2dbbc474b03a0aa8ffd4774955c45abb5646000611747b9f154",
     "experiments/EXP-001/test_exp001.py": "6e316be40d3fcbc9a60b2973f24518cec192f7315003eee568303e9822e1c759",
-    "experiments/EXP-002.md": "631a1d73e1c224325939582c9685e5096c4f871b95b59134a7632c691ada1056",
+    "experiments/EXP-002.md": "1bc6e660f22643f5d467f74e345fc49a36a7f5bf2be30408fd37de8cb972c362",
     "experiments/EXP-002/exp002_ansatz.py": "d82090c6bb2d4b2ba4fb187c6a2c9fd9239600483ed80ed47654b5152ae62377",
     "experiments/EXP-002/exp002_problem.py": "1c6823e755fbad828efb6d4c786859edd54f3b424db565243b1a16145b618a89",
     "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
     "experiments/EXP-002/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
+    "experiments/EXP-002/robustness.py": "fcc878eb57b0810835f668fadab31f1324fbe06e98e6a6004a69adee866ac674",
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
-    "experiments/EXP-002/test_exp002.py": "1dfc63318741dd4826cb257d41d1005c52384cc20e5849a92ac4f2bdfa0f8bb2",
+    "experiments/EXP-002/test_exp002.py": "dd6ce7ab3298026179233c0a58a2379040f0290734965f14952d0ee013be3c29",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
@@ -116,6 +117,7 @@
         "Project question and hypothesis",
         "Method and execution",
         "Preregistered analysis rules",
+        "Robustness checks",
         "Baseline and measurements",
         "Results",
         "Decision"
@@ -127,7 +129,7 @@
         "Success threshold": "One configuration (mixer, angle protocol, and depth) must meet both primary conditions at every size tested for its mixer: (1) the median over instances of the ratio [candidates needed for a 99% chance of an optimum, QAOA / local search] is <= 0.5, and (2) >= 50% of raw shots are valid assignments. The four thresholds carried over from EXP-001 (quality, time, cost, reliability) are scored for the same configurations and reported alongside."
       },
       "project_decision": "unknown",
-      "sha256": "631a1d73e1c224325939582c9685e5096c4f871b95b59134a7632c691ada1056",
+      "sha256": "1bc6e660f22643f5d467f74e345fc49a36a7f5bf2be30408fd37de8cb972c362",
       "thresholds": [
         "Median over instances of QAOA / local-search candidates for a 99% chance of an optimum <= 0.5 at every size",
         ">= 50% of raw shots are valid assignments at every size",
@@ -249,6 +251,31 @@
         "swap_table"
       ]
     },
+    "experiments/EXP-002/robustness.py": {
+      "cli_flags": [
+        "--out",
+        "--results",
+        "--tuning"
+      ],
+      "constants": {
+        "CHECKS": [
+          "no_repeats",
+          "cost_layers",
+          "both",
+          "with_training"
+        ],
+        "SEARCHES": 2000
+      },
+      "functions": [
+        "check",
+        "distinct_scored",
+        "largest_gate_error",
+        "main",
+        "median_ratio",
+        "no_repeat_candidates",
+        "summarize"
+      ]
+    },
     "experiments/EXP-002/run_exp002.py": {
       "cli_flags": [
         "--out",
@@ -340,7 +367,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-002/test_exp002.py": {
-      "assertions": 53,
+      "assertions": 62,
       "methods": [
         "test_swap_mixer_matches_ancilla_and_fredkin_circuit",
         "test_xy_mixer_matches_two_qubit_gate_circuit",
@@ -355,7 +382,11 @@
         "test_tuning_uses_only_tuning_instances_and_feeds_evaluation",
         "test_decision_needs_one_configuration_to_hold_at_every_size",
         "test_missing_valid_samples_cannot_pass_quality_or_reliability",
-        "test_cli_never_overwrites_output"
+        "test_cli_never_overwrites_output",
+        "test_no_repeat_search_counts_each_assignment_once",
+        "test_no_repeat_budget_never_exceeds_full_enumeration",
+        "test_stricter_accounting",
+        "test_largest_gate_error"
       ],
       "skip_markers": 0
     },
