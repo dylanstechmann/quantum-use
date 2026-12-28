@@ -54,7 +54,13 @@ It does not execute experiment code, contact providers, or establish scientific 
 
 ### Verifying the recorded runs
 
-[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. Neither demonstrated a practical advantage. In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research is not a recommendation to adopt the method.
+[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. Neither demonstrated a practical advantage. In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research is not a recommendation to adopt the method. [EXP-003](experiments/EXP-003.md) is preregistered (`planned`) to test full-qubit gate noise (`n = 3, 4`) and zero-tuning extrapolated angles (`n = 9, 10`) under stricter candidate counting and tabu search before any GPU or QPU spend.
+
+To export a deterministic, fail-closed JSON summary of the validated ledger without running experiment code:
+
+```sh
+python3 tools/export_ledger_summary.py --root .
+```
 
 To check the saved evidence without retuning, overwriting receipts or contacting a provider, use a Python 3.12 virtual environment with the [EXP-002 requirements](experiments/EXP-002/requirements.txt) installed. They also cover EXP-001.
 
@@ -106,6 +112,6 @@ Keep credentials in a local secret store or environment variables. `.gitignore` 
 
 Identify whether code, analysis, and interpretation were owner-run, agent-assisted, or otherwise generated. Record human review only after a person has reviewed the specified artifacts.
 
-## Initial state
+## Roadmap and portfolio context
 
-The [initial inventory](reviews/2026-10-10-initial-inventory.md) found no quantum-computing integrations or simulator/QPU runs in the local project workspace. Candidate ideas are listed separately in [CANDIDATES.md](CANDIDATES.md); they are not experiment results.
+The [development roadmap](ROADMAP.md) defines the compute-tier spend ladder (classical baseline first, then local CPU simulation, before any opt-in GPU or physical QPU work) and prioritized next phases with explicit defer triggers. The [initial inventory](reviews/2026-10-10-initial-inventory.md) and the [2026-12-28 portfolio bottleneck review](reviews/2026-12-28-portfolio-bottleneck-review.md) record workspace-wide scans confirming no quantum SDK integrations outside this repository. Candidate ideas are listed separately in [CANDIDATES.md](CANDIDATES.md); they are not experiment results.
