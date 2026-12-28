@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -516,37 +517,41 @@ def _is_text_scope_file(relative: str) -> bool:
     return relative.endswith(TEXT_SUFFIXES) or relative in TEXT_EXTRA_FILES
 
 
+def _file_groups(protected: list[str]) -> dict[str, list[str]]:
+    return {
+        "frozen_evidence": [
+            path for path in protected
+            if path.startswith("experiments/") and path.endswith(".json") and path.count("/") >= 2
+        ],
+        "reports": [
+            path for path in protected
+            if path.startswith("experiments/") and path.endswith(".md") and path.count("/") == 1
+        ],
+        "tests": [
+            path for path in protected
+            if (path.startswith("tests/test_") or "/test_" in path) and path.endswith(".py")
+        ],
+        "scripts": [
+            path for path in protected
+            if path.startswith("experiments/") and path.endswith(".py") and not Path(path).name.startswith("test_")
+        ],
+    }
+
+
 def collect_state(root: Path) -> dict:
     protected = discover_protected_files(root)
     protected_files = {relative: sha256_file(root / relative) for relative in protected}
-    frozen_evidence = {
-        relative: protected_files[relative]
-        for relative in protected
-        if relative.startswith("experiments/") and relative.endswith(".json") and relative.count("/") >= 2
-    }
-    reports = {
-        relative: parse_report(root / relative)
-        for relative in protected
-        if relative.startswith("experiments/") and relative.endswith(".md") and relative.count("/") == 1
-    }
+    groups = _file_groups(protected)
+    frozen_evidence = {relative: protected_files[relative] for relative in groups["frozen_evidence"]}
+    reports = {relative: parse_report(root / relative) for relative in groups["reports"]}
     ledger = parse_ledger(root / "EXPERIMENTS.md")
     candidates = parse_candidates(root / "CANDIDATES.md")
-    tests = {
-        relative: parse_test_file(root / relative)
-        for relative in protected
-        if (relative.startswith("tests/test_") or "/test_" in relative) and relative.endswith(".py")
-    }
+    tests = {relative: parse_test_file(root / relative) for relative in groups["tests"]}
     validator_path = root / "tools" / "validate_experiments.py"
     validator = parse_validator(validator_path) if validator_path.is_file() else {"sha256": None, "diagnostic_codes": []}
     workflow_path = root / ".github" / "workflows" / "validate.yml"
     workflow = parse_workflow(workflow_path) if workflow_path.is_file() else {"permissions": {}, "steps": []}
-    scripts = {
-        relative: parse_script(root / relative)
-        for relative in protected
-        if relative.startswith("experiments/")
-        and relative.endswith(".py")
-        and not Path(relative).name.startswith("test_")
-    }
+    scripts = {relative: parse_script(root / relative) for relative in groups["scripts"]}
     watch_phrases = {}
     for relative in protected:
         if _is_text_scope_file(relative):
@@ -606,7 +611,8 @@ def _resolve_commit(root: Path, ref: str) -> str | None:
     resolved = _git(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"])
     if resolved is None or resolved.returncode != 0:
         return None
-    return resolved.stdout.strip() or None
+    commit = resolved.stdout.strip()
+    return commit if FULL_SHA_RE.fullmatch(commit) else None
 
 
 def _git_show_file(root: Path, ref: str, relative: str) -> str | None:
@@ -951,6 +957,27 @@ def _check_history(root: Path, commits: list[str], ref_label: str, findings: lis
         _finding(findings, "fail", "history-rewritten", f"baseline commit {commit[:12]} {reason} ({ref_label})")
 
 
+def _review_git_trees(root: Path, commit: str, findings: list[dict]) -> None:
+    """Compare what is committed and staged separately from the working files."""
+    diff = [
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative",
+        "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+    ]
+    changed: dict[str, list[str]] = {}
+    for location, operands in (("HEAD", [commit, "HEAD"]), ("Git index", ["--cached", commit])):
+        compared = _git(root, [*diff, *operands, "--"])
+        if compared is None or compared.returncode != 0:
+            raise ScopeCheckError(f"could not compare {location} to the saved commit")
+        for relative in compared.stdout.split("\0"):
+            if relative:
+                changed.setdefault(relative, []).append(location)
+    for relative, locations in sorted(changed.items()):
+        _finding(
+            findings, "review", "git-tree-changed",
+            f"{relative!r}: differs from {commit[:12]} in {' and '.join(locations)}",
+        )
+
+
 def check_repository(
     root: Path, baseline: dict, ref_label: str = BASELINE_FILENAME, *, pinned_commit: str | None = None
 ) -> list[dict]:
@@ -993,14 +1020,89 @@ def check_repository(
     # Generation normally predates the commit that actually contains the manifest.
     commits = [sha for sha in (baseline.get("head_commit_at_generation"), pinned_commit) if sha is not None]
     _check_history(root, commits, ref_label, findings)
+    if pinned_commit is not None:
+        _review_git_trees(root, pinned_commit, findings)
     return findings
 
 
-def _parse_baseline(text: str, label: str) -> dict:
-    try:
-        baseline = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ScopeCheckError(f"{label} is not valid JSON: {error}") from error
+def _is_string(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(_is_string(item) for item in value)
+
+
+def _is_string_map(value: object) -> bool:
+    return isinstance(value, dict) and all(_is_string(item) for item in value.values())
+
+
+def _is_count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and SHA256_RE.fullmatch(value) is not None
+
+
+def _require_record(value: object, label: str, **fields: Callable[[object], bool]) -> None:
+    if not isinstance(value, dict):
+        raise ScopeCheckError(f"{label}: expected an object")
+    for name, valid in fields.items():
+        if name not in value or not valid(value[name]):
+            raise ScopeCheckError(f"{label}.{name}: missing or invalid field")
+
+
+def _validate_baseline_records(baseline: dict, label: str) -> None:
+    files = baseline["protected_files"]
+    for section, paths in _file_groups(list(files)).items():
+        expected, recorded = set(paths), set(baseline[section])
+        if recorded != expected:
+            raise ScopeCheckError(
+                f"{label}.{section}: does not match the protected file inventory "
+                f"({len(expected - recorded)} missing, {len(recorded - expected)} unexpected)"
+            )
+
+    for path, digest in baseline["frozen_evidence"].items():
+        if digest != files[path]:
+            raise ScopeCheckError(f"{label}.frozen_evidence[{path!r}]: digest does not match the protected file")
+    for path, report in baseline["reports"].items():
+        where = f"{label}.reports[{path!r}]"
+        _require_record(
+            report, where, sha256=_is_digest, verdict=_is_string, project_decision=_is_string,
+            execution_type=_is_string, human_review=_is_string, thresholds=_is_string_list,
+            preregistered_text=_is_string_map, limitations_length=_is_count, change_decision_length=_is_count,
+            headings=_is_string_list, claimed_hashes=_is_string_list,
+        )
+        if report["sha256"] != files[path]:
+            raise ScopeCheckError(f"{where}.sha256: digest does not match the protected file")
+        if not all(name in report["preregistered_text"] for name in PREREGISTERED_FIELDS):
+            raise ScopeCheckError(f"{where}.preregistered_text: missing required fields")
+    for entry, row in baseline["ledger"].items():
+        _require_record(row, f"{label}.ledger[{entry!r}]", project=_is_string, execution=_is_string, verdict=_is_string)
+    for path, test in baseline["tests"].items():
+        _require_record(
+            test, f"{label}.tests[{path!r}]", methods=_is_string_list, assertions=_is_count, skip_markers=_is_count,
+        )
+    _require_record(
+        baseline["validator"], f"{label}.validator", diagnostic_codes=_is_string_list,
+        sha256=lambda value: value == files.get("tools/validate_experiments.py"),
+    )
+    _require_record(
+        baseline["workflow"], f"{label}.workflow", permissions=_is_string_map,
+        steps=lambda value: isinstance(value, list) and all(_is_string_map(step) for step in value),
+    )
+    for path, script in baseline["scripts"].items():
+        _require_record(
+            script, f"{label}.scripts[{path!r}]", functions=_is_string_list, cli_flags=_is_string_list,
+            constants=lambda value: isinstance(value, dict),
+        )
+    for path, counts in baseline["watch_phrases"].items():
+        if path not in files or not isinstance(counts, dict) or not all(_is_count(count) for count in counts.values()):
+            raise ScopeCheckError(f"{label}.watch_phrases[{path!r}]: expected counts for a protected file")
+
+
+def _validate_baseline(baseline: object, label: str) -> dict:
     if not isinstance(baseline, dict):
         raise ScopeCheckError(f"{label}: baseline schema must be an object")
     if type(baseline.get("schema_version")) is not int or baseline["schema_version"] != SCHEMA_VERSION:
@@ -1017,17 +1119,26 @@ def _parse_baseline(text: str, label: str) -> dict:
     for key in BASELINE_DICT_KEYS:
         if not isinstance(baseline[key], dict):
             raise ScopeCheckError(f"{label}: {key} must be an object")
-    if not isinstance(baseline["candidates"], list):
-        raise ScopeCheckError(f"{label}: candidates must be a list")
+    if not _is_string_list(baseline["candidates"]):
+        raise ScopeCheckError(f"{label}: candidates must be a list of strings")
     protected_files = baseline["protected_files"]
     if not protected_files:
         raise ScopeCheckError(f"{label}: missing or empty protected file inventory")
     for relative, digest in protected_files.items():
         if not isinstance(relative, str) or not relative:
             raise ScopeCheckError(f"{label}: protected file paths must be non-empty strings")
-        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+        if not _is_digest(digest):
             raise ScopeCheckError(f"{label}: invalid SHA-256 digest for {relative!r}")
+    _validate_baseline_records(baseline, label)
     return baseline
+
+
+def _parse_baseline(text: str, label: str) -> dict:
+    try:
+        baseline = json.loads(text)
+    except (ValueError, RecursionError) as error:
+        raise ScopeCheckError(f"{label} is not valid JSON: {error}") from error
+    return _validate_baseline(baseline, label)
 
 
 def _load_baseline(root: Path, path: Path, ref: str | None) -> tuple[dict, str | None, list[dict]]:
@@ -1148,7 +1259,7 @@ def _run(arguments: argparse.Namespace) -> int:
                 _report_findings(findings, stream=sys.stderr)
                 print("Resolve them, or rerun with --force after an intentional review.", file=sys.stderr)
                 return 2
-        baseline = build_baseline(root)
+        baseline = _validate_baseline(build_baseline(root), str(baseline_path))
         payload = json.dumps(baseline, indent=2, sort_keys=True) + "\n"
         baseline_path.write_text(payload, encoding="utf-8", newline="\n")
         print(f"Wrote {baseline_path} (sha256 {sha256_bytes(payload.encode('utf-8'))})")

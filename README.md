@@ -75,7 +75,7 @@ python3 tools/check_scope_drift.py --root .
 
 Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, preregistered text, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Every other added or edited file that Git does not ignore is listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases that read like suppression instructions. A `planned` report may record its first executed verdict as a review item, but its hypothesis and thresholds stay pinned. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
 
-Before handing the repository to another agent or model, record the full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
+Before handing the repository to another agent or model, start from a clean, committed checkpoint and record its full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
 
 ```sh
 SHA='paste the full commit SHA saved before the handoff here'
@@ -90,9 +90,11 @@ SHA='paste the full commit SHA saved before the handoff here'
 
 Use the SHA, not a tag or branch name, because names can be moved. Keep `&&` so that an unreadable commit is an error rather than an empty script that exits 0, and keep `-I` so that a file such as `json.py` in the repository cannot replace the standard library. The temporary file is unique to this check and is removed on exit.
 
-In a full checkout the pinned check requires both the saved commit and the commit recorded when the baseline was generated to be ancestors of `HEAD`. A missing or changed working copy of the manifest fails the check. A shallow checkout cannot establish ancestry and reports a review item. CI requires a full checkout before running the scope check. Preserve the recorded commits when merging: a squash that drops them will break the ancestry check.
+In a full checkout the pinned check requires both the saved commit and the commit recorded when the baseline was generated to be ancestors of `HEAD`. A missing or changed working copy of the manifest fails the check. The pinned check also compares the saved commit against `HEAD` (committed) and the Git index (staged). It lists paths for review when content or file modes differ in either snapshot, even if the working files have identical bytes. Use `git --no-replace-objects diff --no-ext-diff --no-textconv "$SHA" HEAD --` for committed changes, or replace `"$SHA" HEAD` with `--cached "$SHA"` for staged changes.
 
-A Git timeout (30 seconds per command), a malformed or incomplete manifest, or an incomplete file inventory in a checkout stops the checker with status 2. Only accept status 0 from the strict command, and read the diff behind every finding.
+A shallow checkout cannot establish ancestry and reports a review item. CI requires full history but checks the branch against its own manifest; green CI does not replace a saved-SHA handoff check. Preserve the recorded commits when merging: a squash that drops them will break the ancestry check.
+
+A Git timeout (30 seconds per command), a malformed or internally incomplete manifest, or an unavailable file inventory or Git comparison stops the checker with status 2. Manifest validation checks structure and internal consistency, not authenticity. Accept only status 0 from the pinned strict command, and read the diff behind every finding.
 
 For an optional local inventory, add `--review-ignored` to the Python command. It lists Git-ignored paths, collapsing entire ignored directories, without adding their contents to the baseline. This includes routine caches, so `--strict` will return 1 if any are listed. Keep the names private. This is still a local check: an agent that controls the whole machine could replace Git or Python, so use a fresh clone elsewhere if that matters.
 

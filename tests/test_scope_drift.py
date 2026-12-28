@@ -498,6 +498,40 @@ class ScopeDriftTests(unittest.TestCase):
             self.assertIn("reports", stderr)
             self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
 
+    def test_nested_manifest_records_and_inventories_are_validated(self):
+        complete = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        report_path = "experiments/EXP-001.md"
+        test_path = "tests/test_validate_experiments.py"
+        evidence_path = "experiments/EXP-001/results.json"
+        for field in ("frozen_evidence", "reports", "tests", "scripts"):
+            self.assertTrue(complete[field])
+        report = complete["reports"][report_path]
+        test_info = complete["tests"][test_path]
+        malformed = (
+            *((field, {}) for field in ("frozen_evidence", "reports", "tests", "scripts")),
+            ("frozen_evidence", {**complete["frozen_evidence"], evidence_path: "0" * 64}),
+            ("reports", {report_path: {key: value for key, value in report.items() if key != "thresholds"}}),
+            ("reports", {report_path: {**report, "preregistered_text": {}}}),
+            ("reports", {report_path: {**report, "project_decision": 0}}),
+            ("tests", {**complete["tests"], test_path: {**test_info, "methods": "test_missing"}}),
+            ("tests", {**complete["tests"], test_path: {**test_info, "skip_markers": True}}),
+            ("ledger", {"EXP-001": []}),
+            ("candidates", [{}]),
+            ("validator", {**complete["validator"], "diagnostic_codes": None}),
+            ("workflow", {**complete["workflow"], "steps": [None]}),
+            ("watch_phrases", {"README.md": {"do not report": -1}}),
+        )
+        for section, value in malformed:
+            with self.subTest(section=section, value=value):
+                raw = json.dumps({**complete, section: value})
+                self.baseline_path.write_text(raw, encoding="utf-8")
+                for args in (("--strict",), ("--write-baseline",)):
+                    code, stdout, stderr = self.run_cli(*args)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(stdout, "")
+                    self.assertIn(section, stderr)
+                    self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
     def test_git_timeout_aborts_check_and_manifest_write(self):
         before = self.baseline_path.read_bytes()
         timeout = subprocess.TimeoutExpired(["git"], csd.GIT_TIMEOUT_S)
@@ -670,6 +704,57 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         self.assertIn("baseline-missing", stdout)
         self.assertIn("report-verdict", stdout)
 
+    def test_pinned_manifest_must_have_valid_nested_records(self):
+        self.init_repo()
+        self.write_baseline()
+        manifest = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        del manifest["workflow"]["steps"]
+        self.baseline_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "manifest fixture")
+        code, stdout, stderr = self.run_cli("--baseline-ref", self.git("rev-parse", "HEAD"), "--strict")
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("workflow.steps", stderr)
+
+    def test_pinned_check_reviews_staged_content_with_clean_working_bytes(self):
+        trusted = self.commit_baseline()
+        path = self.root / "README.md"
+        before = path.read_bytes()
+        write_text(self.root, "README.md", "# Staged wording\n")
+        self.git("add", "README.md")
+        path.write_bytes(before)
+        self.assertEqual(self.run_cli("--strict")[0], 0)
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in Git index\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+        self.assertNotIn("Staged wording", stdout)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "README.md")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_pinned_check_reviews_committed_content_with_a_staged_restore(self):
+        trusted = self.commit_baseline()
+        path = self.root / "README.md"
+        before = path.read_bytes()
+        write_text(self.root, "README.md", "# Committed wording\n")
+        self.git("commit", "-q", "-am", "edit README")
+        path.write_bytes(before)
+        self.git("add", "README.md")
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in HEAD\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+
+    def test_pinned_check_reviews_a_committed_mode_change(self):
+        trusted = self.commit_baseline()
+        self.git("update-index", "--chmod=+x", "README.md")
+        self.git("commit", "-q", "-m", "mode only")
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in HEAD and Git index\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+
     def test_saved_commit_itself_must_be_an_ancestor(self):
         self.init_repo()
         self.git("add", ".")
@@ -694,6 +779,8 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         for label, matches, expected in (
             ("ls-files", lambda arguments: arguments[0] == "ls-files", "ls-files"),
             ("merge-base", lambda arguments: arguments[0] == "merge-base", "merge-base"),
+            ("HEAD diff", lambda arguments: arguments[0] == "diff" and "--cached" not in arguments, "HEAD"),
+            ("index diff", lambda arguments: arguments[0] == "diff" and "--cached" in arguments, "Git index"),
             (
                 "work tree",
                 lambda arguments: arguments == ["rev-parse", "--is-inside-work-tree"],
