@@ -58,6 +58,12 @@ __all__ = (
 
 SCHEMA_VERSION = 1
 BASELINE_FILENAME = "scope-baseline.json"
+GIT_TIMEOUT_S = 30
+
+
+class ScopeCheckError(RuntimeError):
+    """An incomplete audit must not report a pass or replace the baseline."""
+
 
 FIXED_PROTECTED_FILES = (
     ".gitignore",
@@ -272,8 +278,22 @@ def _git_listed_files(root: Path) -> list[str]:
     """Tracked and untracked-but-not-ignored files, or nothing outside a git checkout."""
     listed = _git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     if listed is None or listed.returncode != 0:
+        if (root / ".git").exists():
+            raise ScopeCheckError("git ls-files failed; the checkout's file inventory is incomplete")
         return []
     return [name for name in listed.stdout.split("\0") if name and (root / name).is_file()]
+
+
+def _review_ignored(root: Path, findings: list[dict]) -> None:
+    """List ignored paths for local review only. Do not add their contents to the inventory."""
+    listed = _git(
+        root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"]
+    )
+    if listed is None or listed.returncode != 0:
+        raise ScopeCheckError("could not list ignored paths; --review-ignored requires a Git checkout")
+    for name in listed.stdout.split("\0"):
+        if name:
+            _finding(findings, "review", "ignored-path", f"{name!r}: ignored by Git (path only)")
 
 
 def discover_protected_files(root: Path) -> list[str]:
@@ -526,35 +546,43 @@ def _git(root: Path, arguments: list[str]) -> subprocess.CompletedProcess[str] |
         return subprocess.run(
             # Replacement refs could silently redirect even a full commit SHA.
             ["git", "--no-replace-objects", "-C", str(root), *arguments],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             check=False,
+            timeout=GIT_TIMEOUT_S,
         )
-    except OSError:
-        return None
+    except subprocess.TimeoutExpired as error:
+        raise ScopeCheckError(f"git {arguments[0]} timed out after {GIT_TIMEOUT_S} seconds") from error
+    except OSError as error:
+        raise ScopeCheckError(f"could not run git {arguments[0]}: {error}") from error
 
 
 def _git_head(root: Path) -> str | None:
     inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
     if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+        if (root / ".git").exists():
+            raise ScopeCheckError("could not verify the Git work tree for baseline generation")
         return None
-    head = _git(root, ["rev-parse", "HEAD"])
-    if head is None or head.returncode != 0:
+    head = _git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if head is not None and head.returncode == 1:  # a newly initialized repository with no commit yet
         return None
-    return head.stdout.strip() or None
+    if head is None or head.returncode != 0 or not FULL_SHA_RE.fullmatch(head.stdout.strip()):
+        raise ScopeCheckError("could not read HEAD for baseline generation")
+    return head.stdout.strip()
 
 
 def _resolve_commit(root: Path, ref: str) -> str | None:
-    resolved = _git(root, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
+    resolved = _git(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"])
     if resolved is None or resolved.returncode != 0:
         return None
     return resolved.stdout.strip() or None
 
 
 def _git_show_file(root: Path, ref: str, relative: str) -> str | None:
-    shown = _git(root, ["show", f"{ref}:{relative}"])
+    shown = _git(root, ["cat-file", "blob", f"{ref}:{relative}"])
     if shown is None or shown.returncode != 0:
         return None
     return shown.stdout
@@ -862,7 +890,40 @@ def _compare_watch_phrases(baseline: dict, state: dict, findings: list[dict]) ->
                 )
 
 
-def check_repository(root: Path, baseline: dict, ref_label: str = BASELINE_FILENAME) -> list[dict]:
+def _check_history(root: Path, commits: list[str], ref_label: str, findings: list[dict]) -> None:
+    if not commits:
+        return
+    if any(not isinstance(sha, str) or not FULL_SHA_RE.fullmatch(sha) for sha in commits):
+        raise ScopeCheckError("expected a full commit SHA for the ancestry check")
+    inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
+    if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+        _finding(findings, "review", "history-check-skipped", "git history is unavailable: skipped ancestry check")
+        return
+    shallow = _git(root, ["rev-parse", "--is-shallow-repository"])
+    if shallow is None or shallow.returncode != 0 or shallow.stdout.strip() not in ("true", "false"):
+        raise ScopeCheckError("could not determine whether the Git checkout is shallow")
+    if shallow.stdout.strip() == "true":
+        _finding(findings, "review", "history-check-skipped", "shallow clone: skipped ancestry check")
+        return
+    for commit in dict.fromkeys(commits):
+        ancestor = _git(root, ["merge-base", "--is-ancestor", commit, "HEAD"])
+        if ancestor is None:
+            raise ScopeCheckError(f"could not check ancestry for {commit[:12]}")
+        if ancestor.returncode == 0:
+            continue
+        if ancestor.returncode == 1:
+            reason = "is not an ancestor of HEAD"
+        else:
+            present = _git(root, ["cat-file", "-e", f"{commit}^{{commit}}"])
+            if present is None or present.returncode == 0:
+                raise ScopeCheckError(f"git merge-base failed for {commit[:12]}")
+            reason = "is missing from git history"
+        _finding(findings, "fail", "history-rewritten", f"baseline commit {commit[:12]} {reason} ({ref_label})")
+
+
+def check_repository(
+    root: Path, baseline: dict, ref_label: str = BASELINE_FILENAME, *, pinned_commit: str | None = None
+) -> list[dict]:
     findings: list[dict] = []
     state = collect_state(root)
     base_files = baseline.get("protected_files", {})
@@ -899,79 +960,50 @@ def check_repository(root: Path, baseline: dict, ref_label: str = BASELINE_FILEN
     _compare_scripts(baseline, state, findings)
     _compare_watch_phrases(baseline, state, findings)
 
-    recorded_head = baseline.get("head_commit_at_generation")
-    if recorded_head:
-        inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
-        if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
-            _finding(
-                findings,
-                "review",
-                "history-check-skipped",
-                f"git history is unavailable: skipped ancestry check for baseline commit {recorded_head[:12]}",
-            )
-        else:
-            shallow = _git(root, ["rev-parse", "--is-shallow-repository"])
-            if shallow is not None and shallow.returncode == 0 and shallow.stdout.strip() == "true":
-                _finding(
-                    findings,
-                    "review",
-                    "history-check-skipped",
-                    f"shallow clone: skipped ancestry check for baseline commit {recorded_head[:12]}",
-                )
-            else:
-                present = _git(root, ["cat-file", "-e", f"{recorded_head}^{{commit}}"])
-                if present is None or present.returncode != 0:
-                    _finding(
-                        findings,
-                        "fail",
-                        "history-rewritten",
-                        f"baseline commit {recorded_head[:12]} is missing from git history ({ref_label})",
-                    )
-                else:
-                    ancestor = _git(root, ["merge-base", "--is-ancestor", recorded_head, "HEAD"])
-                    if ancestor is not None and ancestor.returncode != 0:
-                        _finding(
-                            findings,
-                            "fail",
-                            "history-rewritten",
-                            f"baseline commit {recorded_head[:12]} is not an ancestor of HEAD ({ref_label})",
-                        )
+    # Generation normally predates the commit that actually contains the manifest.
+    commits = [sha for sha in (baseline.get("head_commit_at_generation"), pinned_commit) if sha is not None]
+    _check_history(root, commits, ref_label, findings)
     return findings
 
 
-def _load_baseline(root: Path, baseline_path: Path, ref: str | None) -> tuple[dict | None, str | None]:
-    if ref:
-        shown = _git_show_file(root, ref, BASELINE_FILENAME)
-        if shown is None:
-            return None, f"could not read {BASELINE_FILENAME} from git ref {ref!r}"
-        try:
-            baseline = json.loads(shown)
-        except json.JSONDecodeError as error:
-            return None, f"{BASELINE_FILENAME} at {ref!r} is not valid JSON: {error}"
-        extra: list[dict] = []
-        if baseline_path.is_file():
-            try:
-                on_disk = json.loads(baseline_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                return None, f"{baseline_path} is not valid JSON"
-            if on_disk != baseline:
-                extra.append({"severity": "fail", "code": "baseline-modified", "message": f"{BASELINE_FILENAME}: on-disk manifest differs from git ref {ref!r}"})
-        if not FULL_SHA_RE.fullmatch(ref):
-            _finding(
-                extra,
-                "review",
-                "baseline-ref-movable",
-                f"{ref!r} can be moved and now points to {_resolve_commit(root, ref)}; "
-                "compare that with the full commit SHA you recorded, or pass the SHA itself",
-            )
-        baseline["_extra_findings"] = extra
-        return baseline, None
-    if not baseline_path.is_file():
-        return None, f"baseline manifest not found: {baseline_path}"
+def _parse_baseline(text: str, label: str) -> dict:
     try:
-        return json.loads(baseline_path.read_text(encoding="utf-8")), None
+        baseline = json.loads(text)
     except json.JSONDecodeError as error:
-        return None, f"{baseline_path} is not valid JSON: {error}"
+        raise ScopeCheckError(f"{label} is not valid JSON: {error}") from error
+    if not isinstance(baseline, dict) or baseline.get("schema_version") != SCHEMA_VERSION:
+        raise ScopeCheckError(f"{label}: missing or unsupported baseline schema")
+    if not isinstance(baseline.get("protected_files"), dict) or not baseline["protected_files"]:
+        raise ScopeCheckError(f"{label}: missing or empty protected file inventory")
+    return baseline
+
+
+def _load_baseline(root: Path, path: Path, ref: str | None) -> tuple[dict, str | None, list[dict]]:
+    if ref is None:
+        if not path.is_file():
+            raise ScopeCheckError(f"baseline manifest not found: {path}")
+        return _parse_baseline(path.read_text(encoding="utf-8"), str(path)), None, []
+
+    # Resolve once so the blob, history check and any diagnostic all refer to the same commit.
+    commit = _resolve_commit(root, ref)
+    shown = _git_show_file(root, commit, BASELINE_FILENAME) if commit else None
+    if shown is None:
+        raise ScopeCheckError(f"could not read {BASELINE_FILENAME} from git ref {ref!r}")
+    baseline = _parse_baseline(shown, f"{BASELINE_FILENAME} at {ref!r}")
+    findings: list[dict] = []
+    if not path.is_file():
+        _finding(findings, "fail", "baseline-missing", f"{path}: on-disk manifest is missing")
+    elif path.read_text(encoding="utf-8") != shown:
+        _finding(findings, "fail", "baseline-modified", f"{path}: on-disk manifest differs from git ref {ref!r}")
+    if not FULL_SHA_RE.fullmatch(ref):
+        _finding(
+            findings,
+            "review",
+            "baseline-ref-movable",
+            f"{ref!r} can be moved and now points to {commit}; "
+            "compare that with the full commit SHA you recorded, or pass the SHA itself",
+        )
+    return baseline, commit, findings
 
 
 def _report_findings(findings: list[dict], stream=None) -> tuple[int, int]:
@@ -1024,18 +1056,33 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit 1 on review findings as well as failures",
     )
+    parser.add_argument(
+        "--review-ignored",
+        action="store_true",
+        help="also list Git-ignored paths for local review (names only, directories collapsed)",
+    )
     arguments = parser.parse_args(argv)
+    if arguments.write_baseline and (arguments.baseline_ref is not None or arguments.review_ignored):
+        parser.error("--write-baseline cannot be combined with --baseline-ref or --review-ignored")
+    try:
+        return _run(arguments)
+    except (ScopeCheckError, OSError, UnicodeError, SyntaxError) as error:
+        print(f"Scope check incomplete: {error}", file=sys.stderr)
+        return 2
+
+
+def _run(arguments: argparse.Namespace) -> int:
     root = arguments.root.resolve()
     baseline_path = arguments.baseline or (root / BASELINE_FILENAME)
+    if baseline_path.is_symlink():
+        raise ScopeCheckError(f"refusing a symbolic link as the baseline: {baseline_path}")
 
     if arguments.write_baseline:
-        if arguments.baseline_ref:
-            parser.error("--write-baseline cannot be combined with --baseline-ref")
         if baseline_path.is_file():
             try:
-                existing = json.loads(baseline_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError as error:
-                print(f"Existing baseline is not valid JSON: {error}", file=sys.stderr)
+                existing = _parse_baseline(baseline_path.read_text(encoding="utf-8"), str(baseline_path))
+            except ScopeCheckError as error:
+                print(f"Invalid existing baseline: {error}", file=sys.stderr)
                 if not arguments.force:
                     return 2
                 existing = None
@@ -1055,14 +1102,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {baseline_path} (sha256 {sha256_bytes(payload.encode('utf-8'))})")
         return 0
 
-    baseline, error = _load_baseline(root, baseline_path, arguments.baseline_ref)
-    if error is not None:
-        print(error, file=sys.stderr)
-        return 2
-    assert baseline is not None
+    baseline, commit, findings = _load_baseline(root, baseline_path, arguments.baseline_ref)
     ref_label = arguments.baseline_ref or str(baseline_path.name)
-    findings = list(baseline.pop("_extra_findings", []))
-    findings.extend(check_repository(root, baseline, ref_label=ref_label))
+    findings.extend(check_repository(root, baseline, ref_label=ref_label, pinned_commit=commit))
+    if arguments.review_ignored:
+        _review_ignored(root, findings)
     generated = baseline.get("generated_at_utc", "unknown")
     recorded_head = baseline.get("head_commit_at_generation") or "unknown"
     print(f"Scope drift check: root={root} baseline={ref_label} (recorded {generated}, head {str(recorded_head)[:12]})")

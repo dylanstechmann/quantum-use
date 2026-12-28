@@ -457,9 +457,46 @@ class ScopeDriftTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("baseline manifest not found", stderr)
 
+    def test_incomplete_manifest_cannot_pass_or_be_refreshed_by_default(self):
+        for raw in ("{}", "[]", '{"schema_version": 1, "protected_files": {}}'):
+            with self.subTest(raw=raw):
+                self.baseline_path.write_text(raw, encoding="utf-8")
+                for args in ((), ("--write-baseline",)):
+                    code, stdout, stderr = self.run_cli(*args)
+                    self.assertEqual(code, 2)
+                    self.assertNotIn("no scope-narrowing", stdout)
+                    self.assertTrue(stderr)
+                    self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+    def test_git_timeout_aborts_check_and_manifest_write(self):
+        before = self.baseline_path.read_bytes()
+        timeout = subprocess.TimeoutExpired(["git"], csd.GIT_TIMEOUT_S)
+        with (
+            mock.patch.object(csd.shutil, "which", return_value="git"),
+            mock.patch.object(csd.subprocess, "run", side_effect=timeout) as git,
+        ):
+            for args in (("--strict",), ("--write-baseline", "--force")):
+                code, stdout, stderr = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(git.call_args.kwargs["timeout"], csd.GIT_TIMEOUT_S)
+                self.assertIn("timed out", stderr)
+                self.assertEqual(stdout, "")
+                self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_baseline_link_is_not_followed_even_on_forced_write(self):
+        before = self.baseline_path.read_bytes()
+        with mock.patch.object(Path, "is_symlink", return_value=True):
+            code, _, stderr = self.run_cli("--write-baseline", "--force")
+        self.assertEqual(code, 2)
+        self.assertIn("symbolic link", stderr)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
+
     def test_invalid_arguments_are_usage_error(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             self.run_cli("--baseline-ref", "HEAD", "--write-baseline")
+        self.assertEqual(raised.exception.code, 2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            self.run_cli("--review-ignored", "--write-baseline")
         self.assertEqual(raised.exception.code, 2)
 
 
@@ -593,6 +630,78 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual("", stdout)
         self.assertIn("no-such-ref", stderr)
+
+    def test_pinned_check_reports_missing_manifest_and_other_changes(self):
+        trusted = self.commit_baseline()
+        self.baseline_path.unlink()
+        self.falsify_verdict()
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("baseline-missing", stdout)
+        self.assertIn("report-verdict", stdout)
+
+    def test_saved_commit_itself_must_be_an_ancestor(self):
+        self.init_repo()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "before manifest")
+        parent = self.git("rev-parse", "HEAD")
+        self.write_baseline()
+        self.git("add", csd.BASELINE_FILENAME)
+        self.git("commit", "-q", "-m", "handoff")
+        trusted = self.git("rev-parse", "HEAD")
+        # Same files and generation parent, but the saved handoff is not in this history.
+        sibling = self.git("commit-tree", self.git("write-tree"), "-p", parent, "-m", "separate history")
+        self.git("update-ref", "HEAD", sibling)
+        self.assertEqual(self.run_cli("--strict")[0], 0)
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("history-rewritten", stdout)
+        self.assertIn(trusted[:12], stdout)
+
+    def test_git_command_failures_cannot_return_a_clean_check(self):
+        trusted = self.commit_baseline()
+        original = csd._git
+        for command in ("ls-files", "merge-base"):
+            def failed(root, arguments):
+                if arguments[0] == command:
+                    return subprocess.CompletedProcess(arguments, 128, "", "")
+                return original(root, arguments)
+
+            with self.subTest(command=command), mock.patch.object(csd, "_git", side_effect=failed):
+                code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn(command, stderr)
+
+    def test_failed_head_lookup_cannot_erase_history_pin(self):
+        self.commit_baseline()
+        self.write_baseline()
+        before = self.baseline_path.read_bytes()
+        original = csd._git
+
+        def failed(root, arguments):
+            if arguments[0] == "rev-parse" and arguments[-1] == "HEAD":
+                return subprocess.CompletedProcess(arguments, 128, "", "")
+            return original(root, arguments)
+
+        with mock.patch.object(csd, "_git", side_effect=failed):
+            code, _, stderr = self.run_cli("--write-baseline", "--force")
+        self.assertEqual(code, 2)
+        self.assertIn("HEAD", stderr)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_ignored_inventory_is_opt_in_and_names_only(self):
+        trusted = self.commit_baseline()
+        before = self.baseline_path.read_bytes()
+        write_text(self.root, "scratch/notes.md", "local-only note\n")
+        self.assertEqual(self.run_cli("--baseline-ref", trusted, "--strict")[0], 0)
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted, "--review-ignored")
+        self.assertEqual(code, 0)
+        self.assertIn("[ignored-path] 'scratch/'", stdout)
+        self.assertNotIn("notes.md", stdout)
+        self.assertNotIn("local-only note", stdout)
+        self.assertEqual(self.run_cli("--review-ignored", "--strict")[0], 1)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
 
     def test_new_unignored_file_anywhere_is_listed(self):
         self.commit_baseline()

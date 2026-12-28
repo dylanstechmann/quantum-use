@@ -12,7 +12,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "4dcf47dcc814a2fbcce8b8e4aeac72755f11930a",
+  "head_commit_at_generation": "a1fbea1569cd9a282e818b37410a65665c98aae3",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -44,11 +44,11 @@
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "9d3541b0fb5d42372a54a1dff1145407fb24c7ebc12293291da1ad6b76a0c8b2",
+    "CANDIDATES.md": "ab5c21deb01e5f4acc8e90d0b5784fb1df84a4232b35c21a15eee6361ae93fa7",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "cc6df709fb080ea77aa33263634dfc8da641793eaa799efa0bb679731236acba",
+    "README.md": "72881718cb8c182d5c51bd8285fef989c420e3c0b333d9524235346d2a2484d5",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -65,13 +65,13 @@
     "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
     "experiments/EXP-002/robustness.py": "fcc878eb57b0810835f668fadab31f1324fbe06e98e6a6004a69adee866ac674",
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
-    "experiments/EXP-002/test_exp002.py": "e2d5f191a18ec65808920619a12d116afe58306bcdc33e1fd4c3dfc5416fa3c2",
+    "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
-    "tests/test_scope_drift.py": "edd131fd92785162251cd2affca700cc003f9a5776722d8e3afefffb87c42848",
+    "tests/test_scope_drift.py": "225019e3f6a7fbf4dc911c7aa7489533e193938df1a05b15ff3cb81625e84679",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
-    "tools/check_scope_drift.py": "0ba2da558b27a0a8855d86ef98bcab8e6a4712283aa18895ded833a9141967ac",
+    "tools/check_scope_drift.py": "71ba5eb9c696ddae6fe575f50ca5d91736f2da21d8145849ea60d0bd99e72ed8",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -374,7 +374,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-002/test_exp002.py": {
-      "assertions": 107,
+      "assertions": 131,
       "methods": [
         "test_swap_mixer_matches_ancilla_and_fredkin_circuit",
         "test_xy_mixer_matches_two_qubit_gate_circuit",
@@ -395,6 +395,7 @@
         "test_stricter_accounting",
         "test_largest_gate_error",
         "test_report_cites_the_exact_inputs_and_outputs",
+        "test_tuning_choices_follow_from_recorded_scores",
         "test_summary_and_decision_follow_from_the_records",
         "test_robustness_checks_follow_from_the_receipt",
         "test_recorded_runs_follow_the_selection_rule",
@@ -404,7 +405,7 @@
       "skip_markers": 0
     },
     "tests/test_scope_drift.py": {
-      "assertions": 95,
+      "assertions": 129,
       "methods": [
         "test_clean_fixture_passes_with_no_findings",
         "test_removed_test_method_fails",
@@ -436,11 +437,19 @@
         "test_execution_cannot_move_the_preregistered_goalposts",
         "test_unavailable_git_is_not_a_silent_pass",
         "test_missing_baseline_is_usage_error",
+        "test_incomplete_manifest_cannot_pass_or_be_refreshed_by_default",
+        "test_git_timeout_aborts_check_and_manifest_write",
+        "test_baseline_link_is_not_followed_even_on_forced_write",
         "test_invalid_arguments_are_usage_error",
         "test_baseline_ref_detects_removed_test_and_tampered_manifest",
         "test_moved_tag_is_flagged_and_recorded_sha_still_detects_tampering",
         "test_isolated_copy_ignores_planted_standard_library_module",
         "test_unknown_ref_is_an_error",
+        "test_pinned_check_reports_missing_manifest_and_other_changes",
+        "test_saved_commit_itself_must_be_an_ancestor",
+        "test_git_command_failures_cannot_return_a_clean_check",
+        "test_failed_head_lookup_cannot_erase_history_pin",
+        "test_ignored_inventory_is_opt_in_and_names_only",
         "test_new_unignored_file_anywhere_is_listed",
         "test_shallow_clone_skips_history_ancestry_check",
         "test_rewritten_history_fails"
