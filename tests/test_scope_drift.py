@@ -476,7 +476,19 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as clone_parent:
             clone = Path(clone_parent) / "clone"
             cloned = subprocess.run(
-                ["git", "clone", "-q", "--depth", "1", self.root.as_uri(), str(clone)],
+                [
+                    "git",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "core.eol=lf",
+                    "clone",
+                    "-q",
+                    "--depth",
+                    "1",
+                    self.root.as_uri(),
+                    str(clone),
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
