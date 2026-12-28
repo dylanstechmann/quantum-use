@@ -12,7 +12,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "a1fbea1569cd9a282e818b37410a65665c98aae3",
+  "head_commit_at_generation": "9f1d45fa6612b6990fc41cf95a3083150229d8be",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -39,7 +39,7 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "738e2c7592df8e9ff1dffc515a443bda2c95abc4f5cd9af54e250810ae1c0636",
+    ".github/workflows/validate.yml": "d851c16c08d181b8af6dcac04167d8789c9bc89f970a3d6e0c856914b8464e49",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
@@ -48,7 +48,7 @@
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "72881718cb8c182d5c51bd8285fef989c420e3c0b333d9524235346d2a2484d5",
+    "README.md": "39701e2e917adc84140d8d3acde6afde152a458caf09dbab90cc7a437dd835c4",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -618,6 +618,11 @@
       {
         "name": "Validate experiment ledger structure",
         "run": "python tools/validate_experiments.py --root ."
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Require full history for the scope check",
+        "run": "test \"$(git rev-parse --is-shallow-repository)\" = false"
       },
       {
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
