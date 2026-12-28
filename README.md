@@ -92,7 +92,7 @@ Use the SHA, not a tag or branch name, because names can be moved. Keep `&&` so 
 
 In a full checkout the pinned check requires both the saved commit and the commit recorded when the baseline was generated to be ancestors of `HEAD`. A missing or changed working copy of the manifest fails the check. A shallow checkout cannot establish ancestry and reports a review item. CI requires a full checkout before running the scope check. Preserve the recorded commits when merging: a squash that drops them will break the ancestry check.
 
-A Git timeout (30 seconds per command) or an incomplete file inventory in a checkout stops the checker with status 2. Only accept status 0 from the strict command, and read the diff behind every finding.
+A Git timeout (30 seconds per command), a malformed or incomplete manifest, or an incomplete file inventory in a checkout stops the checker with status 2. Only accept status 0 from the strict command, and read the diff behind every finding.
 
 For an optional local inventory, add `--review-ignored` to the Python command. It lists Git-ignored paths, collapsing entire ignored directories, without adding their contents to the baseline. This includes routine caches, so `--strict` will return 1 if any are listed. Keep the names private. This is still a local check: an agent that controls the whole machine could replace Git or Python, so use a fresh clone elsewhere if that matters.
 

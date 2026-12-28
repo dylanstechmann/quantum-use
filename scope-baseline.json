@@ -12,7 +12,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "9f1d45fa6612b6990fc41cf95a3083150229d8be",
+  "head_commit_at_generation": "6045ce45c609a97c6e715866d6353171441e89af",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -48,7 +48,7 @@
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "39701e2e917adc84140d8d3acde6afde152a458caf09dbab90cc7a437dd835c4",
+    "README.md": "fd68fa2b3a11287f8539ea9f3c683538b7d75b72f0cf685488895996a4f2e455",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -69,9 +69,9 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
-    "tests/test_scope_drift.py": "225019e3f6a7fbf4dc911c7aa7489533e193938df1a05b15ff3cb81625e84679",
+    "tests/test_scope_drift.py": "fb2fd50397a331e15a64d0fb3fd969d896da6f6adb0a157a03de778f40f61e80",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
-    "tools/check_scope_drift.py": "71ba5eb9c696ddae6fe575f50ca5d91736f2da21d8145849ea60d0bd99e72ed8",
+    "tools/check_scope_drift.py": "c4520f2bf0b4c9909c6f515602af3d6b054a1411501bdbd5ccc21424dcbd5361",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -405,7 +405,7 @@
       "skip_markers": 0
     },
     "tests/test_scope_drift.py": {
-      "assertions": 129,
+      "assertions": 139,
       "methods": [
         "test_clean_fixture_passes_with_no_findings",
         "test_removed_test_method_fails",
@@ -450,6 +450,7 @@
         "test_git_command_failures_cannot_return_a_clean_check",
         "test_failed_head_lookup_cannot_erase_history_pin",
         "test_ignored_inventory_is_opt_in_and_names_only",
+        "test_ignored_inventory_requires_a_git_checkout",
         "test_new_unignored_file_anywhere_is_listed",
         "test_shallow_clone_skips_history_ancestry_check",
         "test_rewritten_history_fails"

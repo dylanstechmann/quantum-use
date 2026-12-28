@@ -138,7 +138,35 @@ SECTION_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 CLI_FLAG_RE = re.compile(r"add_argument\(\s*\"(--[\w-]+)\"")
 DIAGNOSTIC_CODE_RE = re.compile(r"\"([A-Z][A-Z0-9_]{2,})\"")
 FULL_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 WORKFLOW_TRACKED_KEYS = ("name", "if", "run", "uses", "continue-on-error")
+BASELINE_REQUIRED_KEYS = (
+    "schema_version",
+    "generated_at_utc",
+    "head_commit_at_generation",
+    "note",
+    "protected_files",
+    "frozen_evidence",
+    "reports",
+    "ledger",
+    "candidates",
+    "tests",
+    "validator",
+    "workflow",
+    "scripts",
+    "watch_phrases",
+)
+BASELINE_DICT_KEYS = (
+    "protected_files",
+    "frozen_evidence",
+    "reports",
+    "ledger",
+    "tests",
+    "validator",
+    "workflow",
+    "scripts",
+    "watch_phrases",
+)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -897,6 +925,8 @@ def _check_history(root: Path, commits: list[str], ref_label: str, findings: lis
         raise ScopeCheckError("expected a full commit SHA for the ancestry check")
     inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
     if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+        if (root / ".git").exists():
+            raise ScopeCheckError("could not verify the Git work tree for the history check")
         _finding(findings, "review", "history-check-skipped", "git history is unavailable: skipped ancestry check")
         return
     shallow = _git(root, ["rev-parse", "--is-shallow-repository"])
@@ -971,10 +1001,32 @@ def _parse_baseline(text: str, label: str) -> dict:
         baseline = json.loads(text)
     except json.JSONDecodeError as error:
         raise ScopeCheckError(f"{label} is not valid JSON: {error}") from error
-    if not isinstance(baseline, dict) or baseline.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(baseline, dict):
+        raise ScopeCheckError(f"{label}: baseline schema must be an object")
+    if type(baseline.get("schema_version")) is not int or baseline["schema_version"] != SCHEMA_VERSION:
         raise ScopeCheckError(f"{label}: missing or unsupported baseline schema")
-    if not isinstance(baseline.get("protected_files"), dict) or not baseline["protected_files"]:
+    missing = [key for key in BASELINE_REQUIRED_KEYS if key not in baseline]
+    if missing:
+        raise ScopeCheckError(f"{label}: incomplete baseline, missing {', '.join(missing)}")
+    for key in ("generated_at_utc", "note"):
+        if not isinstance(baseline[key], str):
+            raise ScopeCheckError(f"{label}: {key} must be a string")
+    head = baseline["head_commit_at_generation"]
+    if head is not None and (not isinstance(head, str) or not FULL_SHA_RE.fullmatch(head)):
+        raise ScopeCheckError(f"{label}: head_commit_at_generation must be null or a full commit SHA")
+    for key in BASELINE_DICT_KEYS:
+        if not isinstance(baseline[key], dict):
+            raise ScopeCheckError(f"{label}: {key} must be an object")
+    if not isinstance(baseline["candidates"], list):
+        raise ScopeCheckError(f"{label}: candidates must be a list")
+    protected_files = baseline["protected_files"]
+    if not protected_files:
         raise ScopeCheckError(f"{label}: missing or empty protected file inventory")
+    for relative, digest in protected_files.items():
+        if not isinstance(relative, str) or not relative:
+            raise ScopeCheckError(f"{label}: protected file paths must be non-empty strings")
+        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+            raise ScopeCheckError(f"{label}: invalid SHA-256 digest for {relative!r}")
     return baseline
 
 

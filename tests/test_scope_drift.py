@@ -458,6 +458,7 @@ class ScopeDriftTests(unittest.TestCase):
         self.assertIn("baseline manifest not found", stderr)
 
     def test_incomplete_manifest_cannot_pass_or_be_refreshed_by_default(self):
+        complete = json.loads(self.baseline_path.read_text(encoding="utf-8"))
         for raw in ("{}", "[]", '{"schema_version": 1, "protected_files": {}}'):
             with self.subTest(raw=raw):
                 self.baseline_path.write_text(raw, encoding="utf-8")
@@ -467,6 +468,35 @@ class ScopeDriftTests(unittest.TestCase):
                     self.assertNotIn("no scope-narrowing", stdout)
                     self.assertTrue(stderr)
                     self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+        for field in complete:
+            with self.subTest(missing=field):
+                incomplete = {key: value for key, value in complete.items() if key != field}
+                with self.assertRaises(csd.ScopeCheckError):
+                    csd._parse_baseline(json.dumps(incomplete), "test baseline")
+
+        malformed = (
+            {"reports": []},
+            {"candidates": {}},
+            {"protected_files": []},
+            {"schema_version": True},
+            {"head_commit_at_generation": "not-a-sha"},
+            {"protected_files": {**complete["protected_files"], "README.md": "short"}},
+        )
+        for change in malformed:
+            with self.subTest(change=change):
+                with self.assertRaises(csd.ScopeCheckError):
+                    csd._parse_baseline(json.dumps({**complete, **change}), "test baseline")
+
+        incomplete = {key: value for key, value in complete.items() if key != "reports"}
+        raw = json.dumps(incomplete)
+        self.baseline_path.write_text(raw, encoding="utf-8")
+        for args in (("--strict",), ("--write-baseline",)):
+            code, stdout, stderr = self.run_cli(*args)
+            self.assertEqual(code, 2)
+            self.assertNotIn("no scope-narrowing", stdout)
+            self.assertIn("reports", stderr)
+            self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
 
     def test_git_timeout_aborts_check_and_manifest_write(self):
         before = self.baseline_path.read_bytes()
@@ -661,17 +691,25 @@ class ScopeDriftGitRefTests(unittest.TestCase):
     def test_git_command_failures_cannot_return_a_clean_check(self):
         trusted = self.commit_baseline()
         original = csd._git
-        for command in ("ls-files", "merge-base"):
-            def failed(root, arguments):
-                if arguments[0] == command:
+        for label, matches, expected in (
+            ("ls-files", lambda arguments: arguments[0] == "ls-files", "ls-files"),
+            ("merge-base", lambda arguments: arguments[0] == "merge-base", "merge-base"),
+            (
+                "work tree",
+                lambda arguments: arguments == ["rev-parse", "--is-inside-work-tree"],
+                "work tree",
+            ),
+        ):
+            def failed(root, arguments, matches=matches):
+                if matches(arguments):
                     return subprocess.CompletedProcess(arguments, 128, "", "")
                 return original(root, arguments)
 
-            with self.subTest(command=command), mock.patch.object(csd, "_git", side_effect=failed):
+            with self.subTest(command=label), mock.patch.object(csd, "_git", side_effect=failed):
                 code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
                 self.assertEqual(code, 2)
                 self.assertEqual(stdout, "")
-                self.assertIn(command, stderr)
+                self.assertIn(expected, stderr)
 
     def test_failed_head_lookup_cannot_erase_history_pin(self):
         self.commit_baseline()
@@ -702,6 +740,14 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         self.assertNotIn("local-only note", stdout)
         self.assertEqual(self.run_cli("--review-ignored", "--strict")[0], 1)
         self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_ignored_inventory_requires_a_git_checkout(self):
+        self.write_baseline()
+        code, stdout, stderr = self.run_cli("--review-ignored")
+        self.assertEqual(code, 2)
+        self.assertEqual("", stdout)
+        self.assertIn("requires a Git checkout", stderr)
+        self.assertNotIn("no scope-narrowing", stdout)
 
     def test_new_unignored_file_anywhere_is_listed(self):
         self.commit_baseline()
