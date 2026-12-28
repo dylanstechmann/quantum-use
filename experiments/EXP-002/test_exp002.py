@@ -476,14 +476,39 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(checks["results_sha256"], problem.sha256_bytes(self.result_bytes))
         self.assertEqual(checks["script_sha256"], problem.sha256_bytes((EXP_DIR / "robustness.py").read_bytes()))
         self.assertFalse(checks["provenance"]["git_uncommitted_changes"])
+        self.assertIn(checks["provenance"]["git_commit"], self.report)
+        current = {name: problem.sha256_bytes((EXP_DIR / name).read_bytes()) for name in run.SOURCE_FILES}
+        self.assertEqual(checks["provenance"]["source_sha256"], current)
         self.assertEqual([row["id"] for row in checks["records"]], [row["id"] for row in self.receipt["records"]])
         counts = [row["no_repeat_candidates"] for row in checks["records"]]
         self.assert_same(robustness.summarize(self.receipt["records"], counts), checks["summary"])
         for table in report_tables(self.receipt["summary"], checks["summary"], checks["records"]):
             self.assertIn(table, self.report)
+        suites = problem.load_evaluation()
         rule = self.tuning["classical"]["local_search"]["4"]["rule"]
-        for index, instance in enumerate(problem.load_evaluation()[4]):
+        for index, instance in enumerate(suites[4]):
             self.assertEqual(robustness.no_repeat_candidates(instance, index, rule), counts[index])
+        for n in (5, 6, 7, 8):  # one spot check per larger size; n = 8 is slow
+            entry = next(row for row in checks["records"] if row["n"] == n)
+            self.assertEqual(entry["id"], suites[n][0].instance_id)
+            rule = self.tuning["classical"]["local_search"][str(n)]["rule"]
+            self.assertEqual(entry["no_repeat_candidates"], robustness.no_repeat_candidates(suites[n][0], 0, rule))
+
+    def test_recorded_runs_follow_the_selection_rule(self):
+        for record in self.receipt["records"]:
+            for name, cell in record["quantum"].items():
+                protocol = name.split("/")[1]
+                energies = cell["runs"]["expected_energy"]
+                selected = cell["selected_run"]
+                self.assertIn(selected, range(run.RUNS))
+                training = cell["runs"]["training_evaluations"]
+                if protocol == "per-instance":
+                    # Lowest expected energy, never the run with the best result.
+                    self.assertEqual(energies[selected], min(energies), f"{record['id']} {name}")
+                    self.assertGreater(sum(training), 0, f"{record['id']} {name}")
+                else:
+                    self.assertEqual(selected, 0, f"{record['id']} {name}")
+                    self.assertEqual(training, [0] * run.RUNS, f"{record['id']} {name}")
 
     def test_recorded_assignments_and_optima_are_correct(self):
         suites = problem.load_evaluation()
@@ -495,7 +520,8 @@ class ReceiptTests(unittest.TestCase):
             self.assertAlmostEqual(record["random"]["p_optimum"], float(np.mean(costs == costs.min())))
             rule = self.tuning["classical"]["local_search"][str(instance.n)]["rule"]
             self.assert_same(problem.local_search(costs, instance.n, rule), record["local_search"])
-            for solution in record["exact"].values():
+            for solver, solution in record["exact"].items():
+                self.assertTrue(solution["proven"], f"{record['id']} {solver}")
                 self.assertEqual(problem.objective(instance, solution["tasks"]), solution["objective"])
                 self.assertEqual(solution["objective"], record["optimum"])
             for sampler in (record["random"], *record["quantum"].values()):
