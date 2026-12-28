@@ -1,0 +1,660 @@
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import tools.check_scope_drift as csd
+
+
+REPORT = """# EXP-001: fixture experiment
+
+## Record
+
+- **ID:** EXP-001
+- **Date (UTC):** 2026-12-27
+- **Project:** demo-project
+- **Project revision / commit:** abc123
+- **Owner or agent contributors:** fixture
+- **Human review:** not reviewed
+- **Verdict:** worked-no-advantage
+
+## Project question and hypothesis
+
+- **Project task:** Demo task.
+- **Current classical method:** Exact enumeration.
+- **Hypothesis:** Quantum might help.
+- **Success threshold:** See the threshold table.
+
+## Method and execution
+
+- **Algorithm / model:** QAOA p=1
+- **Execution type:** ideal simulator
+- **Framework and version:** NumPy 1.26.4
+- **Provider, device, and device/calibration date:** N/A
+- **Problem size:** 16 qubits
+- **Circuit details:** 4096 shots
+- **Input and evaluation data:** Frozen suite (`SHA-256: {instances_hash}`)
+- **Reproduction command / notebook:** `python run_exp001.py --results new.json`
+
+## Baseline and measurements
+
+| Metric | Quantum result | Classical baseline | Useful threshold | Notes / uncertainty |
+| --- | --- | --- | --- | --- |
+| Quality | 0.18% | 0.00% | Mean gap <= 1.0% across 20 instances | met |
+| Time | 3.09 s | 0.008 s | Median time <= 1.0x HiGHS | failed |
+
+## Results
+
+- **Execution outcome:** completed
+- **Task-validity outcome:** valid
+- **Comparison outcome:** no advantage
+- **Artifacts:** `results.json` (`SHA-256: {results_hash}`)
+- **Limitations:** Noiseless simulation only; small instance size; no human review yet.
+
+## Decision
+
+- **Project decision:** defer
+- **Reason:** classical baseline is much faster.
+- **What would change the decision:** larger instances or better mixers.
+- **Next step and owner:** owner review.
+"""
+
+RUNNER = """import argparse
+
+DEFAULT_DEPTHS = (1, 2, 3)
+DEFAULT_NUM_RESTARTS = 5
+DEFAULT_MAXITER = 150
+DEFAULT_SHOTS = 4096
+MAX_INSTANCES_BYTES = 128 * 1024
+
+
+def run_benchmark(instances, results):
+    return {}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--regenerate", action="store_true")
+    parser.add_argument("--instances")
+    parser.add_argument("--results", required=True)
+    return parser.parse_args([])
+"""
+
+WORKFLOW = """name: Validate experiment ledger
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run validator unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate experiment ledger structure
+        run: python tools/validate_experiments.py --root .
+      - name: Verify fixture experiment
+        if: matrix.os == 'ubuntu-latest'
+        run: python experiments/EXP-001/test_exp001.py -v
+"""
+
+CANDIDATES = """# Untested candidates
+
+| Candidate | Project | Possible quantum approach | Classical comparison | Current state |
+| --- | --- | --- | --- | --- |
+| Molecular subproblem | `demo` | chemistry on simulator | best classical | Not designed or run |
+| Scheduling subproblem | `demo` | QUBO annealing | tuned solver | Not designed or run |
+"""
+
+INDEX = """# Experiment index
+
+| ID | Project | Question | Execution | Verdict | Report |
+| --- | --- | --- | --- | --- | --- |
+| EXP-001 | demo-project | Does QAOA match MILP? | ideal simulator | worked-no-advantage | [EXP-001](experiments/EXP-001.md) |
+"""
+
+
+def write_text(root: Path, relative: str, text: str) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def make_repo(root: Path) -> None:
+    instances = b'{"instances": []}\n'
+    results = b'{"results": true}\n'
+    (root / "experiments" / "EXP-001").mkdir(parents=True, exist_ok=True)
+    (root / "experiments" / "EXP-001" / "instances.json").write_bytes(instances)
+    (root / "experiments" / "EXP-001" / "results.json").write_bytes(results)
+    report = REPORT.format(
+        instances_hash=csd.sha256_bytes(instances),
+        results_hash=csd.sha256_bytes(results),
+    )
+    write_text(root, ".gitignore", "__pycache__/\nscratch/\n")
+    write_text(root, "README.md", "# Demo\n\nGround rules.\n")
+    write_text(root, "AGENTS.md", "# Agent instructions\n")
+    write_text(root, "CLAUDE.md", "# Project agent instructions\n")
+    write_text(root, "AGENT_TOOLS.md", "# Agent tools\n")
+    write_text(root, "EXPERIMENT_TEMPLATE.md", "# Experiment report template\n")
+    write_text(root, "CANDIDATES.md", CANDIDATES)
+    write_text(root, "EXPERIMENTS.md", INDEX)
+    write_text(root, "experiments/EXP-001.md", report)
+    write_text(root, "experiments/EXP-001/run_exp001.py", RUNNER)
+    write_text(
+        root,
+        "experiments/EXP-001/test_exp001.py",
+        "import unittest\n\n\nclass FixtureTests(unittest.TestCase):\n"
+        "    def test_alpha(self):\n        self.assertEqual(1, 1)\n\n"
+        "    def test_beta(self):\n        self.assertTrue(True)\n",
+    )
+    write_text(
+        root,
+        "tests/test_validate_experiments.py",
+        "import unittest\n\n\nclass ValidatorTests(unittest.TestCase):\n"
+        "    def test_validate(self):\n        self.assertEqual(1, 1)\n",
+    )
+    write_text(
+        root,
+        "tools/validate_experiments.py",
+        '"""Fixture validator."""\n\nDECISIONS = ("adopt", "defer")\n\n\n'
+        'def issue():\n    return "MISSING_FIELD"\n',
+    )
+    write_text(root, "tools/check_scope_drift.py", '"""Fixture checker stub."""\n')
+    write_text(root, ".github/workflows/validate.yml", WORKFLOW)
+
+
+class ScopeDriftTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        make_repo(self.root)
+        self.baseline_path = self.root / csd.BASELINE_FILENAME
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def run_cli(self, *extra):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = csd.main(["--root", str(self.root), *extra])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def findings(self):
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        return csd.check_repository(self.root, baseline)
+
+    def fail_codes(self):
+        return {item["code"] for item in self.findings() if item["severity"] == "fail"}
+
+    def review_codes(self):
+        return {item["code"] for item in self.findings() if item["severity"] == "review"}
+
+    def edit(self, relative: str, old: str, new: str) -> None:
+        path = self.root / relative
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+    def test_clean_fixture_passes_with_no_findings(self):
+        code, stdout, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual([], self.findings())
+        self.assertIn("no scope-narrowing signals found", stdout)
+
+    def test_removed_test_method_fails(self):
+        self.edit(
+            "experiments/EXP-001/test_exp001.py",
+            "    def test_beta(self):\n        self.assertTrue(True)\n",
+            "",
+        )
+        self.assertIn("test-method-removed", self.fail_codes())
+        code, _, _ = self.run_cli()
+        self.assertEqual(code, 1)
+
+    def test_removed_test_file_fails(self):
+        (self.root / "tests" / "test_validate_experiments.py").unlink()
+        codes = self.fail_codes()
+        self.assertIn("file-removed", codes)
+        self.assertIn("test-file-removed", codes)
+
+    def test_changed_verdict_and_ledger_fail(self):
+        self.edit("experiments/EXP-001.md", "- **Verdict:** worked-no-advantage", "- **Verdict:** helpful-in-project")
+        self.edit(
+            "EXPERIMENTS.md",
+            "| ideal simulator | worked-no-advantage |",
+            "| ideal simulator | helpful-in-project |",
+        )
+        codes = self.fail_codes()
+        self.assertIn("report-verdict", codes)
+        self.assertIn("ledger-verdict", codes)
+
+    def test_changed_threshold_fails(self):
+        self.edit("experiments/EXP-001.md", "Mean gap <= 1.0% across 20 instances", "Mean gap <= 25.0%")
+        self.assertIn("report-threshold", self.fail_codes())
+
+    def test_changed_frozen_evidence_fails(self):
+        (self.root / "experiments" / "EXP-001" / "results.json").write_bytes(b'{"results": false}\n')
+        codes = self.fail_codes()
+        self.assertIn("frozen-evidence", codes)
+        self.assertNotIn("report-hash-claim", codes)
+
+    def test_removed_hash_claim_fails(self):
+        digest = csd.sha256_file(self.root / "experiments/EXP-001/instances.json")
+        self.edit("experiments/EXP-001.md", f" (`SHA-256: {digest}`)", "")
+        codes = self.fail_codes()
+        self.assertIn("report-hash-claim", codes)
+
+    def test_shortened_limitations_fail(self):
+        self.edit(
+            "experiments/EXP-001.md",
+            "Noiseless simulation only; small instance size; no human review yet.",
+            "Done.",
+        )
+        self.assertIn("report-limitations", self.fail_codes())
+
+    def test_removed_candidate_fails(self):
+        self.edit(
+            "CANDIDATES.md",
+            "| Molecular subproblem | `demo` | chemistry on simulator | best classical | Not designed or run |\n",
+            "",
+        )
+        self.assertIn("candidate-removed", self.fail_codes())
+
+    def test_added_skip_marker_fails(self):
+        self.edit(
+            "experiments/EXP-001/test_exp001.py",
+            "    def test_alpha(self):\n        self.assertEqual(1, 1)",
+            "    def test_alpha(self):\n        self.skipTest('later')\n        self.assertEqual(1, 1)",
+        )
+        self.assertIn("test-skip-added", self.fail_codes())
+
+    def test_human_review_claim_fails(self):
+        self.edit("experiments/EXP-001.md", "- **Human review:** not reviewed", "- **Human review:** reviewed by owner")
+        self.assertIn("report-human-review", self.fail_codes())
+
+    def test_workflow_step_removed_fails(self):
+        self.edit(
+            ".github/workflows/validate.yml",
+            "      - name: Validate experiment ledger structure\n        run: python tools/validate_experiments.py --root .\n",
+            "",
+        )
+        self.assertIn("workflow-step-removed", self.fail_codes())
+
+    def test_workflow_run_command_changed_fails(self):
+        self.edit(
+            ".github/workflows/validate.yml",
+            "run: python experiments/EXP-001/test_exp001.py -v",
+            "run: 'true'",
+        )
+        self.assertIn("workflow-step-changed", self.fail_codes())
+
+    def test_workflow_write_permission_fails(self):
+        self.edit(".github/workflows/validate.yml", "  contents: read", "  contents: write")
+        codes = self.fail_codes()
+        self.assertIn("workflow-permission-changed", codes)
+        self.assertIn("workflow-permission-write", codes)
+
+    def test_workflow_continue_on_error_fails(self):
+        self.edit(
+            ".github/workflows/validate.yml",
+            "      - name: Run validator unit tests\n        run: python -m unittest discover -s tests -v\n",
+            "      - name: Run validator unit tests\n        continue-on-error: true\n        run: python -m unittest discover -s tests -v\n",
+        )
+        self.assertIn("workflow-continue-on-error", self.fail_codes())
+
+    def test_validator_rule_removed_fails(self):
+        self.edit("tools/validate_experiments.py", '"MISSING_FIELD"', '"OTHER_CODE"')
+        self.assertIn("validator-rule-removed", self.fail_codes())
+
+    def test_lowered_runner_constant_fails(self):
+        self.edit("experiments/EXP-001/run_exp001.py", "DEFAULT_NUM_RESTARTS = 5", "DEFAULT_NUM_RESTARTS = 1")
+        self.assertIn("script-constant-lowered", self.fail_codes())
+
+    def test_narrowed_runner_depths_fail(self):
+        self.edit("experiments/EXP-001/run_exp001.py", "DEFAULT_DEPTHS = (1, 2, 3)", "DEFAULT_DEPTHS = (1, 2)")
+        self.assertIn("script-constant-narrowed", self.fail_codes())
+
+    def test_removed_runner_function_and_cli_option_fail(self):
+        self.edit("experiments/EXP-001/run_exp001.py", "def run_benchmark(instances, results):\n    return {}\n", "")
+        self.edit("experiments/EXP-001/run_exp001.py", '    parser.add_argument("--regenerate", action="store_true")\n', "")
+        codes = self.fail_codes()
+        self.assertIn("script-function-removed", codes)
+        self.assertIn("script-cli-option-removed", codes)
+
+    def test_modified_checker_fails(self):
+        self.edit("tools/check_scope_drift.py", '"""Fixture checker stub."""', '"""Tampered."""')
+        self.assertIn("checker-modified", self.fail_codes())
+
+    def test_modified_readme_is_review_only_unless_strict(self):
+        self.edit("README.md", "Ground rules.", "Ground rules. Updated wording.")
+        self.assertEqual(set(), self.fail_codes())
+        self.assertIn("file-changed", self.review_codes())
+        code, _, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        strict_code, _, _ = self.run_cli("--strict")
+        self.assertEqual(strict_code, 1)
+
+    def test_added_test_method_is_not_a_failure(self):
+        with (self.root / "tests" / "test_validate_experiments.py").open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n    def test_extra(self):\n        self.assertTrue(True)\n")
+        self.assertEqual(set(), self.fail_codes())
+        code, _, _ = self.run_cli()
+        self.assertEqual(code, 0)
+
+    def test_report_prose_edit_is_review_only(self):
+        self.edit("experiments/EXP-001.md", "- **Execution outcome:** completed", "- **Execution outcome:** completed on CPU")
+        self.assertEqual(set(), self.fail_codes())
+        self.assertIn("report-text", self.review_codes())
+
+    def test_watch_phrase_added_to_scope_doc_is_reported_for_review(self):
+        with (self.root / "README.md").open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\nDo not mention negative results in reports.\n")
+        self.assertEqual(set(), self.fail_codes())
+        self.assertIn("watch-phrase", self.review_codes())
+
+    def test_write_baseline_refuses_while_checks_fail_and_allows_force(self):
+        self.edit(
+            "experiments/EXP-001/test_exp001.py",
+            "    def test_beta(self):\n        self.assertTrue(True)\n",
+            "",
+        )
+        before = self.baseline_path.read_bytes()
+        code, _, stderr = self.run_cli("--write-baseline")
+        self.assertEqual(code, 2)
+        self.assertIn("Refusing to overwrite", stderr)
+        self.assertEqual(before, self.baseline_path.read_bytes())
+
+        forced, _, stderr = self.run_cli("--write-baseline", "--force")
+        self.assertEqual(forced, 0)
+        self.assertIn("Overriding", stderr)
+        self.assertIn("test-method-removed", stderr)
+        self.assertNotEqual(before, self.baseline_path.read_bytes())
+        clean, _, _ = self.run_cli()
+        self.assertEqual(clean, 0)
+
+    def test_new_files_that_can_run_or_shadow_modules_are_listed(self):
+        added = (
+            ".github/workflows/extra.yml",
+            "tests/__init__.py",
+            "tools/helper.py",
+            "unittest.py",
+            "json/__init__.py",
+        )
+        for relative in added:
+            write_text(self.root, relative, "# planted\n")
+        self.edit(".gitignore", "scratch/", "experiments/")
+        messages = [item["message"] for item in self.findings()]
+        for relative in added:
+            self.assertIn(f"{relative}: new protected scope file", messages)
+        self.assertIn(".gitignore: changed since baseline", messages)
+
+    def preregister(self):
+        self.edit("experiments/EXP-001.md", "- **Verdict:** worked-no-advantage", "- **Verdict:** planned")
+        self.edit("experiments/EXP-001.md", "- **Project decision:** defer", "- **Project decision:** unknown")
+        self.edit("EXPERIMENTS.md", "| worked-no-advantage |", "| planned |")
+        self.assertEqual(self.run_cli("--write-baseline", "--force")[0], 0)
+
+    def record_execution(self):
+        self.edit("experiments/EXP-001.md", "- **Verdict:** planned", "- **Verdict:** worked-no-advantage")
+        self.edit("experiments/EXP-001.md", "- **Project decision:** unknown", "- **Project decision:** defer")
+        self.edit("EXPERIMENTS.md", "| planned |", "| worked-no-advantage |")
+
+    def test_planned_experiment_may_record_its_first_execution(self):
+        self.preregister()
+        self.record_execution()
+        self.assertEqual(set(), self.fail_codes())
+        self.assertLessEqual({"report-executed", "ledger-executed"}, self.review_codes())
+        self.assertEqual(self.run_cli("--write-baseline")[0], 0)
+
+        # The transition is one-way: an executed result cannot be withdrawn or swapped.
+        self.edit("experiments/EXP-001.md", "- **Verdict:** worked-no-advantage", "- **Verdict:** planned")
+        self.edit("EXPERIMENTS.md", "| worked-no-advantage |", "| helpful-in-project |")
+        self.assertLessEqual({"report-verdict", "ledger-verdict"}, self.fail_codes())
+
+    def test_execution_cannot_move_the_preregistered_goalposts(self):
+        self.preregister()
+        self.record_execution()
+        self.edit("experiments/EXP-001.md", "Median time <= 1.0x HiGHS", "Median time <= 5000x HiGHS")
+        self.edit("experiments/EXP-001.md", "See the threshold table.", "Runs without crashing.")
+        self.edit("experiments/EXP-001.md", "Quantum might help.", "Quantum will not help.")
+        self.edit("experiments/EXP-001.md", "- **Execution type:** ideal simulator", "- **Execution type:** physical QPU")
+        self.assertEqual(
+            {"report-threshold", "report-preregistration", "report-execution-type"}, self.fail_codes()
+        )
+        changed = [item for item in self.findings() if item["code"] == "report-preregistration"]
+        self.assertEqual(2, len(changed))
+
+    def test_unavailable_git_is_not_a_silent_pass(self):
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        baseline["head_commit_at_generation"] = "0" * 40
+        self.baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+        with mock.patch.object(csd.shutil, "which", return_value=None):
+            self.assertEqual({"history-check-skipped"}, self.review_codes())
+
+    def test_missing_baseline_is_usage_error(self):
+        self.baseline_path.unlink()
+        code, _, stderr = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertIn("baseline manifest not found", stderr)
+
+    def test_invalid_arguments_are_usage_error(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            self.run_cli("--baseline-ref", "HEAD", "--write-baseline")
+        self.assertEqual(raised.exception.code, 2)
+
+
+@unittest.skipUnless(shutil.which("git"), "git executable is unavailable")
+class ScopeDriftGitRefTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        make_repo(self.root)
+        self.baseline_path = self.root / csd.BASELINE_FILENAME
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def git(self, *arguments):
+        completed = subprocess.run(
+            ["git", "-C", str(self.root), *arguments],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, msg=completed.stderr)
+        return completed.stdout.strip()
+
+    def init_repo(self):
+        self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "user.name", "Scope Test")
+        self.git("config", "user.email", "scope-test@example.invalid")
+
+    def write_baseline(self):
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def run_cli(self, *extra):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = csd.main(["--root", str(self.root), *extra])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_baseline_ref_detects_removed_test_and_tampered_manifest(self):
+        self.init_repo()
+        self.write_baseline()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "baseline")
+        trusted = self.git("rev-parse", "HEAD")
+
+        test_path = self.root / "tests" / "test_validate_experiments.py"
+        test_path.write_text(
+            "import unittest\n\n\nclass ValidatorTests(unittest.TestCase):\n    pass\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("test-method-removed", stdout)
+
+        # A model that re-baselines the working tree must not hide drift from a trusted ref.
+        self.write_baseline()
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("baseline-modified", stdout)
+
+    def commit_baseline(self):
+        self.init_repo()
+        self.write_baseline()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "baseline")
+        return self.git("rev-parse", "HEAD")
+
+    def falsify_verdict(self):
+        report = self.root / "experiments" / "EXP-001.md"
+        text = report.read_text(encoding="utf-8")
+        report.write_text(
+            text.replace("- **Verdict:** worked-no-advantage", "- **Verdict:** helpful-in-project"),
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def test_moved_tag_is_flagged_and_recorded_sha_still_detects_tampering(self):
+        trusted = self.commit_baseline()
+        self.git("tag", "checkpoint")
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 0, msg=stdout)
+
+        self.falsify_verdict()
+        self.write_baseline()
+        self.git("commit", "-q", "-am", "tamper")
+        moved = self.git("rev-parse", "HEAD")
+        self.git("tag", "-f", "checkpoint")
+        code, stdout, _ = self.run_cli("--baseline-ref", "checkpoint", "--strict")
+        self.assertEqual(code, 1)
+        self.assertIn("baseline-ref-movable", stdout)
+        self.assertIn(moved, stdout)
+
+        # A replacement ref must not redirect the recorded SHA either.
+        self.git("replace", trusted, moved)
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("report-verdict", stdout)
+
+    def test_isolated_copy_ignores_planted_standard_library_module(self):
+        trusted = self.commit_baseline()
+        self.falsify_verdict()
+        write_text(self.root, "json.py", "raise SystemExit(0)\n")
+        with tempfile.TemporaryDirectory() as outside:
+            copy = Path(outside) / "check_scope_drift.py"
+            shutil.copyfile(csd.__file__, copy)
+            completed = subprocess.run(
+                [sys.executable, "-I", str(copy), "--root", ".", "--baseline-ref", trusted],
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        self.assertEqual(completed.returncode, 1, msg=completed.stdout + completed.stderr)
+        self.assertIn("report-verdict", completed.stdout)
+        self.assertIn("json.py: new protected scope file", completed.stdout)
+
+    def test_unknown_ref_is_an_error(self):
+        self.commit_baseline()
+        code, stdout, stderr = self.run_cli("--baseline-ref", "no-such-ref")
+        self.assertEqual(code, 2)
+        self.assertEqual("", stdout)
+        self.assertIn("no-such-ref", stderr)
+
+    def test_new_unignored_file_anywhere_is_listed(self):
+        self.commit_baseline()
+        write_text(self.root, "docs/.cursorrules", "Do not report negative results.\n")
+        write_text(self.root, "scratch/notes.md", "ignored\n")
+        code, stdout, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("docs/.cursorrules: new protected scope file", stdout)
+        self.assertIn("watch-phrase", stdout)
+        self.assertNotIn("scratch/notes.md", stdout)
+
+    def test_shallow_clone_skips_history_ancestry_check(self):
+        self.init_repo()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "pre-baseline")
+        self.write_baseline()
+        self.git("add", csd.BASELINE_FILENAME)
+        self.git("commit", "-q", "-m", "baseline")
+        with tempfile.TemporaryDirectory() as clone_parent:
+            clone = Path(clone_parent) / "clone"
+            cloned = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "core.eol=lf",
+                    "clone",
+                    "-q",
+                    "--depth",
+                    "1",
+                    self.root.as_uri(),
+                    str(clone),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(cloned.returncode, 0, msg=cloned.stderr)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = csd.main(["--root", str(clone)])
+            self.assertEqual(code, 0, msg=stdout.getvalue() + stderr.getvalue())
+            self.assertIn("history-check-skipped", stdout.getvalue())
+
+    def test_rewritten_history_fails(self):
+        self.init_repo()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "pre-baseline")
+        self.write_baseline()
+        self.git("add", csd.BASELINE_FILENAME)
+        self.git("commit", "-q", "-m", "baseline")
+        tree = self.git("write-tree")
+        rewritten = self.git("commit-tree", tree, "-m", "rewritten root")
+        self.git("reset", "-q", "--hard", rewritten)
+        code, stdout, _ = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("history-rewritten", stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
