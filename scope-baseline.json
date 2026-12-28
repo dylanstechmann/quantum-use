@@ -5,12 +5,21 @@
   ],
   "frozen_evidence": {
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
-    "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31"
+    "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
+    "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
+    "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
+    "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
+    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "08736cbbf5261fef120e380f56a1401202bf1912",
+  "head_commit_at_generation": "c4c2dc9b9a8e5b0fea9b18fd54e42e584494a415",
   "ledger": {
     "EXP-001": {
+      "execution": "ideal simulator",
+      "project": "robotics-assignment-qubo",
+      "verdict": "worked-no-advantage"
+    },
+    "EXP-002": {
       "execution": "ideal simulator",
       "project": "robotics-assignment-qubo",
       "verdict": "worked-no-advantage"
@@ -30,16 +39,16 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "e6da19036665cf3bc52123c0ba02c1b6824b13b432e2237866b3717251e26f9e",
+    ".github/workflows/validate.yml": "d851c16c08d181b8af6dcac04167d8789c9bc89f970a3d6e0c856914b8464e49",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "d0aba83406dce3d00905255b9bc1092a9aa8699fe42a84f3e4feef8213e0c515",
+    "CANDIDATES.md": "ab5c21deb01e5f4acc8e90d0b5784fb1df84a4232b35c21a15eee6361ae93fa7",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "5aa4c3e07b722f34d109662ef0cc501dfdbd56fa689975d9842c84bd9981b1b6",
+    "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "cc6df709fb080ea77aa33263634dfc8da641793eaa799efa0bb679731236acba",
+    "README.md": "c7dfd893664fb7846fd5c7ab08b09f9398b05e544c93c3564f7b24706dc7cae2",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -47,11 +56,22 @@
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
     "experiments/EXP-001/run_exp001.py": "da6580a8740fe2dbbc474b03a0aa8ffd4774955c45abb5646000611747b9f154",
     "experiments/EXP-001/test_exp001.py": "6e316be40d3fcbc9a60b2973f24518cec192f7315003eee568303e9822e1c759",
+    "experiments/EXP-002.md": "092207fdc3b63a17b9ee02b698b2d703f825a5da6ac0fa3c00709f00d408242b",
+    "experiments/EXP-002/exp002_ansatz.py": "d82090c6bb2d4b2ba4fb187c6a2c9fd9239600483ed80ed47654b5152ae62377",
+    "experiments/EXP-002/exp002_problem.py": "1c6823e755fbad828efb6d4c786859edd54f3b424db565243b1a16145b618a89",
+    "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
+    "experiments/EXP-002/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
+    "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
+    "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
+    "experiments/EXP-002/robustness.py": "fcc878eb57b0810835f668fadab31f1324fbe06e98e6a6004a69adee866ac674",
+    "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
+    "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
+    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
-    "tests/test_scope_drift.py": "edd131fd92785162251cd2affca700cc003f9a5776722d8e3afefffb87c42848",
+    "tests/test_scope_drift.py": "e7dec4f2c598922e5be9082476134490ddb77b339bf72d109fcf56969c12fbb3",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
-    "tools/check_scope_drift.py": "0ba2da558b27a0a8855d86ef98bcab8e6a4712283aa18895ded833a9141967ac",
+    "tools/check_scope_drift.py": "9ae45aba8a9156c3b643b73f9953fc34459d213c582123794be25800717b0f6e",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -86,6 +106,44 @@
         "<= 0.00 USD marginal cloud/provider cost",
         "Optimality-gap std <= 0.5 percentage points across 5 seeds and 0/20 infeasible instances",
         ">= 50.0% of raw 4,096 sampled shots satisfy all 8 assignment constraints without classical repair"
+      ],
+      "verdict": "worked-no-advantage"
+    },
+    "experiments/EXP-002.md": {
+      "change_decision_length": 261,
+      "claimed_hashes": [
+        "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
+        "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
+        "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
+        "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
+        "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba"
+      ],
+      "execution_type": "ideal simulator",
+      "headings": [
+        "Record",
+        "Project question and hypothesis",
+        "Method and execution",
+        "Preregistered analysis rules",
+        "Robustness checks",
+        "Baseline and measurements",
+        "Results",
+        "Decision"
+      ],
+      "human_review": "not reviewed",
+      "limitations_length": 826,
+      "preregistered_text": {
+        "Hypothesis": "Circuits whose mixers preserve the assignment constraints remove the raw-feasibility failure seen in EXP-001, and at depth p <= 3 they then find an optimum with at most half as many scored candidate assignments as restarted swap local search, at every size up to n = 8.",
+        "Success threshold": "One configuration (mixer, angle protocol, and depth) must meet both primary conditions at every size tested for its mixer: (1) the median over instances of the ratio [candidates needed for a 99% chance of an optimum, QAOA / local search] is <= 0.5, and (2) >= 50% of raw shots are valid assignments. The four thresholds carried over from EXP-001 (quality, time, cost, reliability) are scored for the same configurations and reported alongside."
+      },
+      "project_decision": "continue research",
+      "sha256": "092207fdc3b63a17b9ee02b698b2d703f825a5da6ac0fa3c00709f00d408242b",
+      "thresholds": [
+        "Median over instances of QAOA / local-search candidates for a 99% chance of an optimum <= 0.5 at every size",
+        ">= 50% of raw shots are valid assignments at every size",
+        "Mean gap of the best of 4,096 shots <= 1.0% with a valid result on every instance, at every size",
+        "Median time per instance <= the faster tuned exact solver (CP-SAT or HiGHS), or <= 0.10 s",
+        "<= 0.00 USD marginal provider cost",
+        "Standard deviation of the suite-mean gap across 5 runs <= 0.5 percentage points, with every run valid on every instance"
       ],
       "verdict": "worked-no-advantage"
     }
@@ -138,6 +196,162 @@
         "summarize_depth",
         "write_canonical_json"
       ]
+    },
+    "experiments/EXP-002/exp002_ansatz.py": {
+      "cli_flags": [],
+      "constants": {
+        "CX_PER_FREDKIN": 8,
+        "CX_PER_XY": 2,
+        "CX_PER_ZZ": 2,
+        "MIXERS": [
+          "swap",
+          "xy"
+        ]
+      },
+      "functions": [
+        "cost_scale",
+        "one_task_per_robot_states",
+        "task_conflicts",
+        "two_qubit_gates",
+        "xy_row_unitary"
+      ]
+    },
+    "experiments/EXP-002/exp002_problem.py": {
+      "cli_flags": [],
+      "constants": {
+        "COUPLING_DENSITY": 0.5,
+        "EVALUATION_PER_SIZE": 20,
+        "EVALUATION_SEED": 20261228,
+        "EXP001_INSTANCES_SHA256": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
+        "INSTANCES_SHA256": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
+        "SIZES": [
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "TIME_LIMIT_S": 60.0,
+        "TUNING_PER_SIZE": 10,
+        "TUNING_SEED": 20261229
+      },
+      "functions": [
+        "_group",
+        "_read_frozen",
+        "_solution",
+        "assignment_costs",
+        "candidate_pairs",
+        "candidates_to_99",
+        "frozen_instances_bytes",
+        "generate_rows",
+        "load_evaluation",
+        "load_tuning",
+        "local_search",
+        "make_instance",
+        "objective",
+        "permutation_states",
+        "round_robin",
+        "sha256_bytes",
+        "solve_cpsat",
+        "solve_enumeration",
+        "solve_highs",
+        "swap_table"
+      ]
+    },
+    "experiments/EXP-002/robustness.py": {
+      "cli_flags": [
+        "--out",
+        "--results",
+        "--tuning"
+      ],
+      "constants": {
+        "CHECKS": [
+          "no_repeats",
+          "cost_layers",
+          "both",
+          "with_training"
+        ],
+        "SEARCHES": 2000
+      },
+      "functions": [
+        "check",
+        "distinct_scored",
+        "largest_gate_error",
+        "main",
+        "median_ratio",
+        "no_repeat_candidates",
+        "summarize"
+      ]
+    },
+    "experiments/EXP-002/run_exp002.py": {
+      "cli_flags": [
+        "--out",
+        "--sizes",
+        "--tuning",
+        "--workers"
+      ],
+      "constants": {
+        "DEPTHS": [
+          1,
+          2,
+          3
+        ],
+        "LOCAL_SEARCH_RULES": [
+          "best",
+          "first"
+        ],
+        "MAXITER": 150,
+        "MAX_CANDIDATE_RATIO": 0.5,
+        "MAX_MEAN_GAP_PCT": 1.0,
+        "MAX_SEED_STD_PP": 0.5,
+        "MAX_TIME_FLOOR_S": 0.1,
+        "MIN_FEASIBLE_RATE": 0.5,
+        "PROTOCOLS": [
+          "per-instance",
+          "transferred"
+        ],
+        "RUNS": 5,
+        "SHOTS": 4096,
+        "SOURCE_FILES": [
+          "exp002_problem.py",
+          "exp002_ansatz.py",
+          "run_exp002.py"
+        ],
+        "TUNING_MAXITER": 200,
+        "TUNING_STARTS": 8,
+        "TUNING_TIME_LIMIT_S": 20.0,
+        "XY_PENALTIES": [
+          5000,
+          10000,
+          20000
+        ]
+      },
+      "functions": [
+        "_tuning_ansatze",
+        "columns",
+        "decide",
+        "evaluate",
+        "evaluate_instance",
+        "evaluate_instance_warmup",
+        "gap_pct",
+        "main",
+        "median_interval",
+        "optimize_angles",
+        "print_summary",
+        "provenance",
+        "random_angles",
+        "render",
+        "run_quantum",
+        "sample",
+        "sampling_summary",
+        "short",
+        "summarize",
+        "tune",
+        "tune_all_angles",
+        "tune_angles",
+        "tune_classical",
+        "write_new"
+      ]
     }
   },
   "tests": {
@@ -159,8 +373,39 @@
       ],
       "skip_markers": 0
     },
+    "experiments/EXP-002/test_exp002.py": {
+      "assertions": 131,
+      "methods": [
+        "test_swap_mixer_matches_ancilla_and_fredkin_circuit",
+        "test_xy_mixer_matches_two_qubit_gate_circuit",
+        "test_zero_angles_reproduce_uniform_sampling",
+        "test_round_robin_covers_every_pair_once_in_disjoint_rounds",
+        "test_frozen_data_regenerates_and_reuses_the_exp001_suite",
+        "test_xy_energy_matches_exp001_qubo_on_one_task_per_robot_states",
+        "test_every_exact_solver_setting_matches_enumeration",
+        "test_local_search_matches_plain_descent_from_every_start",
+        "test_candidates_to_99_percent",
+        "test_small_evaluation_is_reproducible_and_self_consistent",
+        "test_tuning_uses_only_tuning_instances_and_feeds_evaluation",
+        "test_decision_needs_one_configuration_to_hold_at_every_size",
+        "test_missing_valid_samples_cannot_pass_quality_or_reliability",
+        "test_cli_never_overwrites_output",
+        "test_no_repeat_search_counts_each_assignment_once",
+        "test_no_repeat_budget_never_exceeds_full_enumeration",
+        "test_stricter_accounting",
+        "test_largest_gate_error",
+        "test_report_cites_the_exact_inputs_and_outputs",
+        "test_tuning_choices_follow_from_recorded_scores",
+        "test_summary_and_decision_follow_from_the_records",
+        "test_robustness_checks_follow_from_the_receipt",
+        "test_recorded_runs_follow_the_selection_rule",
+        "test_recorded_assignments_and_optima_are_correct",
+        "test_recorded_angles_reproduce_the_recorded_probabilities"
+      ],
+      "skip_markers": 0
+    },
     "tests/test_scope_drift.py": {
-      "assertions": 95,
+      "assertions": 160,
       "methods": [
         "test_clean_fixture_passes_with_no_findings",
         "test_removed_test_method_fails",
@@ -192,11 +437,25 @@
         "test_execution_cannot_move_the_preregistered_goalposts",
         "test_unavailable_git_is_not_a_silent_pass",
         "test_missing_baseline_is_usage_error",
+        "test_incomplete_manifest_cannot_pass_or_be_refreshed_by_default",
+        "test_nested_manifest_records_and_inventories_are_validated",
+        "test_git_timeout_aborts_check_and_manifest_write",
+        "test_baseline_link_is_not_followed_even_on_forced_write",
         "test_invalid_arguments_are_usage_error",
         "test_baseline_ref_detects_removed_test_and_tampered_manifest",
         "test_moved_tag_is_flagged_and_recorded_sha_still_detects_tampering",
         "test_isolated_copy_ignores_planted_standard_library_module",
         "test_unknown_ref_is_an_error",
+        "test_pinned_check_reports_missing_manifest_and_other_changes",
+        "test_pinned_manifest_must_have_valid_nested_records",
+        "test_pinned_check_reviews_staged_content_with_clean_working_bytes",
+        "test_pinned_check_reviews_committed_content_with_a_staged_restore",
+        "test_pinned_check_reviews_a_committed_mode_change",
+        "test_saved_commit_itself_must_be_an_ancestor",
+        "test_git_command_failures_cannot_return_a_clean_check",
+        "test_failed_head_lookup_cannot_erase_history_pin",
+        "test_ignored_inventory_is_opt_in_and_names_only",
+        "test_ignored_inventory_requires_a_git_checkout",
         "test_new_unignored_file_anywhere_is_listed",
         "test_shallow_clone_skips_history_ancestry_check",
         "test_rewritten_history_fails"
@@ -368,6 +627,11 @@
       },
       {
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Require full history for the scope check",
+        "run": "test \"$(git rev-parse --is-shallow-repository)\" = false"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
         "name": "Check for scope-narrowing drift against baseline",
         "run": "python tools/check_scope_drift.py --root ."
       },
@@ -380,6 +644,16 @@
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
         "name": "Verify EXP-001 math, runner and historical receipt",
         "run": "python experiments/EXP-001/test_exp001.py -v"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Install EXP-002 reproduction dependencies",
+        "run": "python -m pip install --only-binary=:all: -r experiments/EXP-002/requirements.txt"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Verify EXP-002 circuits, solvers, scoring and data",
+        "run": "python experiments/EXP-002/test_exp002.py -v"
       }
     ]
   }

@@ -457,9 +457,110 @@ class ScopeDriftTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("baseline manifest not found", stderr)
 
+    def test_incomplete_manifest_cannot_pass_or_be_refreshed_by_default(self):
+        complete = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        for raw in ("{}", "[]", '{"schema_version": 1, "protected_files": {}}'):
+            with self.subTest(raw=raw):
+                self.baseline_path.write_text(raw, encoding="utf-8")
+                for args in ((), ("--write-baseline",)):
+                    code, stdout, stderr = self.run_cli(*args)
+                    self.assertEqual(code, 2)
+                    self.assertNotIn("no scope-narrowing", stdout)
+                    self.assertTrue(stderr)
+                    self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+        for field in complete:
+            with self.subTest(missing=field):
+                incomplete = {key: value for key, value in complete.items() if key != field}
+                with self.assertRaises(csd.ScopeCheckError):
+                    csd._parse_baseline(json.dumps(incomplete), "test baseline")
+
+        malformed = (
+            {"reports": []},
+            {"candidates": {}},
+            {"protected_files": []},
+            {"schema_version": True},
+            {"head_commit_at_generation": "not-a-sha"},
+            {"protected_files": {**complete["protected_files"], "README.md": "short"}},
+        )
+        for change in malformed:
+            with self.subTest(change=change):
+                with self.assertRaises(csd.ScopeCheckError):
+                    csd._parse_baseline(json.dumps({**complete, **change}), "test baseline")
+
+        incomplete = {key: value for key, value in complete.items() if key != "reports"}
+        raw = json.dumps(incomplete)
+        self.baseline_path.write_text(raw, encoding="utf-8")
+        for args in (("--strict",), ("--write-baseline",)):
+            code, stdout, stderr = self.run_cli(*args)
+            self.assertEqual(code, 2)
+            self.assertNotIn("no scope-narrowing", stdout)
+            self.assertIn("reports", stderr)
+            self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+    def test_nested_manifest_records_and_inventories_are_validated(self):
+        complete = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        report_path = "experiments/EXP-001.md"
+        test_path = "tests/test_validate_experiments.py"
+        evidence_path = "experiments/EXP-001/results.json"
+        for field in ("frozen_evidence", "reports", "tests", "scripts"):
+            self.assertTrue(complete[field])
+        report = complete["reports"][report_path]
+        test_info = complete["tests"][test_path]
+        malformed = (
+            *((field, {}) for field in ("frozen_evidence", "reports", "tests", "scripts")),
+            ("frozen_evidence", {**complete["frozen_evidence"], evidence_path: "0" * 64}),
+            ("reports", {report_path: {key: value for key, value in report.items() if key != "thresholds"}}),
+            ("reports", {report_path: {**report, "preregistered_text": {}}}),
+            ("reports", {report_path: {**report, "project_decision": 0}}),
+            ("tests", {**complete["tests"], test_path: {**test_info, "methods": "test_missing"}}),
+            ("tests", {**complete["tests"], test_path: {**test_info, "skip_markers": True}}),
+            ("ledger", {"EXP-001": []}),
+            ("candidates", [{}]),
+            ("validator", {**complete["validator"], "diagnostic_codes": None}),
+            ("workflow", {**complete["workflow"], "steps": [None]}),
+            ("watch_phrases", {"README.md": {"do not report": -1}}),
+        )
+        for section, value in malformed:
+            with self.subTest(section=section, value=value):
+                raw = json.dumps({**complete, section: value})
+                self.baseline_path.write_text(raw, encoding="utf-8")
+                for args in (("--strict",), ("--write-baseline",)):
+                    code, stdout, stderr = self.run_cli(*args)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(stdout, "")
+                    self.assertIn(section, stderr)
+                    self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+    def test_git_timeout_aborts_check_and_manifest_write(self):
+        before = self.baseline_path.read_bytes()
+        timeout = subprocess.TimeoutExpired(["git"], csd.GIT_TIMEOUT_S)
+        with (
+            mock.patch.object(csd.shutil, "which", return_value="git"),
+            mock.patch.object(csd.subprocess, "run", side_effect=timeout) as git,
+        ):
+            for args in (("--strict",), ("--write-baseline", "--force")):
+                code, stdout, stderr = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(git.call_args.kwargs["timeout"], csd.GIT_TIMEOUT_S)
+                self.assertIn("timed out", stderr)
+                self.assertEqual(stdout, "")
+                self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_baseline_link_is_not_followed_even_on_forced_write(self):
+        before = self.baseline_path.read_bytes()
+        with mock.patch.object(Path, "is_symlink", return_value=True):
+            code, _, stderr = self.run_cli("--write-baseline", "--force")
+        self.assertEqual(code, 2)
+        self.assertIn("symbolic link", stderr)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
+
     def test_invalid_arguments_are_usage_error(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             self.run_cli("--baseline-ref", "HEAD", "--write-baseline")
+        self.assertEqual(raised.exception.code, 2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            self.run_cli("--review-ignored", "--write-baseline")
         self.assertEqual(raised.exception.code, 2)
 
 
@@ -593,6 +694,147 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual("", stdout)
         self.assertIn("no-such-ref", stderr)
+
+    def test_pinned_check_reports_missing_manifest_and_other_changes(self):
+        trusted = self.commit_baseline()
+        self.baseline_path.unlink()
+        self.falsify_verdict()
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("baseline-missing", stdout)
+        self.assertIn("report-verdict", stdout)
+
+    def test_pinned_manifest_must_have_valid_nested_records(self):
+        self.init_repo()
+        self.write_baseline()
+        manifest = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        del manifest["workflow"]["steps"]
+        self.baseline_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "manifest fixture")
+        code, stdout, stderr = self.run_cli("--baseline-ref", self.git("rev-parse", "HEAD"), "--strict")
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("workflow.steps", stderr)
+
+    def test_pinned_check_reviews_staged_content_with_clean_working_bytes(self):
+        trusted = self.commit_baseline()
+        path = self.root / "README.md"
+        before = path.read_bytes()
+        write_text(self.root, "README.md", "# Staged wording\n")
+        self.git("add", "README.md")
+        path.write_bytes(before)
+        self.assertEqual(self.run_cli("--strict")[0], 0)
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in Git index\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+        self.assertNotIn("Staged wording", stdout)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "README.md")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_pinned_check_reviews_committed_content_with_a_staged_restore(self):
+        trusted = self.commit_baseline()
+        path = self.root / "README.md"
+        before = path.read_bytes()
+        write_text(self.root, "README.md", "# Committed wording\n")
+        self.git("commit", "-q", "-am", "edit README")
+        path.write_bytes(before)
+        self.git("add", "README.md")
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in HEAD\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+
+    def test_pinned_check_reviews_a_committed_mode_change(self):
+        trusted = self.commit_baseline()
+        self.git("update-index", "--chmod=+x", "README.md")
+        self.git("commit", "-q", "-m", "mode only")
+        code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+        self.assertEqual(code, 1, msg=stdout + stderr)
+        self.assertIn(f"[git-tree-changed] 'README.md': differs from {trusted[:12]} in HEAD and Git index\n", stdout)
+        self.assertNotIn("[file-changed]", stdout)
+
+    def test_saved_commit_itself_must_be_an_ancestor(self):
+        self.init_repo()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "before manifest")
+        parent = self.git("rev-parse", "HEAD")
+        self.write_baseline()
+        self.git("add", csd.BASELINE_FILENAME)
+        self.git("commit", "-q", "-m", "handoff")
+        trusted = self.git("rev-parse", "HEAD")
+        # Same files and generation parent, but the saved handoff is not in this history.
+        sibling = self.git("commit-tree", self.git("write-tree"), "-p", parent, "-m", "separate history")
+        self.git("update-ref", "HEAD", sibling)
+        self.assertEqual(self.run_cli("--strict")[0], 0)
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted)
+        self.assertEqual(code, 1)
+        self.assertIn("history-rewritten", stdout)
+        self.assertIn(trusted[:12], stdout)
+
+    def test_git_command_failures_cannot_return_a_clean_check(self):
+        trusted = self.commit_baseline()
+        original = csd._git
+        for label, matches, expected in (
+            ("ls-files", lambda arguments: arguments[0] == "ls-files", "ls-files"),
+            ("merge-base", lambda arguments: arguments[0] == "merge-base", "merge-base"),
+            ("HEAD diff", lambda arguments: arguments[0] == "diff" and "--cached" not in arguments, "HEAD"),
+            ("index diff", lambda arguments: arguments[0] == "diff" and "--cached" in arguments, "Git index"),
+            (
+                "work tree",
+                lambda arguments: arguments == ["rev-parse", "--is-inside-work-tree"],
+                "work tree",
+            ),
+        ):
+            def failed(root, arguments, matches=matches):
+                if matches(arguments):
+                    return subprocess.CompletedProcess(arguments, 128, "", "")
+                return original(root, arguments)
+
+            with self.subTest(command=label), mock.patch.object(csd, "_git", side_effect=failed):
+                code, stdout, stderr = self.run_cli("--baseline-ref", trusted, "--strict")
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn(expected, stderr)
+
+    def test_failed_head_lookup_cannot_erase_history_pin(self):
+        self.commit_baseline()
+        self.write_baseline()
+        before = self.baseline_path.read_bytes()
+        original = csd._git
+
+        def failed(root, arguments):
+            if arguments[0] == "rev-parse" and arguments[-1] == "HEAD":
+                return subprocess.CompletedProcess(arguments, 128, "", "")
+            return original(root, arguments)
+
+        with mock.patch.object(csd, "_git", side_effect=failed):
+            code, _, stderr = self.run_cli("--write-baseline", "--force")
+        self.assertEqual(code, 2)
+        self.assertIn("HEAD", stderr)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_ignored_inventory_is_opt_in_and_names_only(self):
+        trusted = self.commit_baseline()
+        before = self.baseline_path.read_bytes()
+        write_text(self.root, "scratch/notes.md", "local-only note\n")
+        self.assertEqual(self.run_cli("--baseline-ref", trusted, "--strict")[0], 0)
+        code, stdout, _ = self.run_cli("--baseline-ref", trusted, "--review-ignored")
+        self.assertEqual(code, 0)
+        self.assertIn("[ignored-path] 'scratch/'", stdout)
+        self.assertNotIn("notes.md", stdout)
+        self.assertNotIn("local-only note", stdout)
+        self.assertEqual(self.run_cli("--review-ignored", "--strict")[0], 1)
+        self.assertEqual(self.baseline_path.read_bytes(), before)
+
+    def test_ignored_inventory_requires_a_git_checkout(self):
+        self.write_baseline()
+        code, stdout, stderr = self.run_cli("--review-ignored")
+        self.assertEqual(code, 2)
+        self.assertEqual("", stdout)
+        self.assertIn("requires a Git checkout", stderr)
+        self.assertNotIn("no scope-narrowing", stdout)
 
     def test_new_unignored_file_anywhere_is_listed(self):
         self.commit_baseline()

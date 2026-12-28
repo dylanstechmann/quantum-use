@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -41,6 +42,9 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Validate experiment ledger structure
         run: python tools/validate_experiments.py --root .
+      - name: Require full history for the scope check
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: test "$(git rev-parse --is-shallow-repository)" = false
       - name: Check for scope-narrowing drift against baseline
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: python tools/check_scope_drift.py --root .
@@ -54,3 +58,10 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: python experiments/EXP-001/test_exp001.py -v
+      - name: Install EXP-002 reproduction dependencies
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: >-
+          python -m pip install --only-binary=:all: -r experiments/EXP-002/requirements.txt
+      - name: Verify EXP-002 circuits, solvers, scoring and data
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: python experiments/EXP-002/test_exp002.py -v

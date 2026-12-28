@@ -52,6 +52,19 @@ The validator is read-only and examines only `EXPERIMENTS.md` and direct `experi
 
 It does not execute experiment code, contact providers, or establish scientific validity, fairness, review authenticity, or quantum advantage.
 
+### Verifying the recorded runs
+
+[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. Neither demonstrated a practical advantage. In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research is not a recommendation to adopt the method.
+
+To check the saved evidence without retuning, overwriting receipts or contacting a provider, use a Python 3.12 virtual environment with the [EXP-002 requirements](experiments/EXP-002/requirements.txt) installed. They also cover EXP-001.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-001/test_exp001.py -v
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-002/test_exp002.py -v
+```
+
+The EXP-002 suite checks the tuning choices against the recorded scores, reconstructs every selected circuit from its saved angles, and repeats the no-repeat search for every instance. This can take several minutes. For per-instance angles, tied minimum energies go to the first start with that recorded energy. Transferred angles always use the first sampling seed. Only the selected angles were saved, so the checks do not reconstruct discarded optimizer starts or independently reproduce historical timings. They do not constitute human review.
+
 ### Scope drift check
 
 `scope-baseline.json` records the reviewed state of the ledger's scope documents: experiment reports, preregistered thresholds, verdicts, decisions, artifact hashes, index rows, candidates, test methods, validator diagnostic rules, CI workflow steps, experiment-runner limits, and agent instruction files. Compare a working tree against it with:
@@ -62,15 +75,28 @@ python3 tools/check_scope_drift.py --root .
 
 Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, preregistered text, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Every other added or edited file that Git does not ignore is listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases that read like suppression instructions. A `planned` report may record its first executed verdict as a review item, but its hypothesis and thresholds stay pinned. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
 
-Before handing the repository to another agent or model, record the full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
+Before handing the repository to another agent or model, start from a clean, committed checkpoint and record its full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
 
 ```sh
-SHA=<full commit SHA recorded before the handoff>
-git --no-replace-objects cat-file blob "$SHA:tools/check_scope_drift.py" > /tmp/check_scope_drift.py &&
-  python3 -I /tmp/check_scope_drift.py --root . --baseline-ref "$SHA" --strict
+SHA='paste the full commit SHA saved before the handoff here'
+(
+  check=$(mktemp /tmp/quantum-use-check.XXXXXXXX) || exit 2
+  trap 'rm -f -- "$check"' EXIT
+  git --no-replace-objects cat-file blob "$SHA:tools/check_scope_drift.py" > "$check" &&
+    test -s "$check" &&
+    python3 -I "$check" --root . --baseline-ref "$SHA" --strict
+)
 ```
 
-Use the SHA, not a tag or branch name, because names can be moved. Keep `&&` so that an unreadable commit is an error rather than an empty script that exits 0, and keep `-I` so that a file such as `json.py` in the repository cannot replace the standard library. Read the diff behind every review item. This is still a local check: an agent that controls the whole machine could replace Git or Python, so use a fresh clone elsewhere if that matters.
+Use the SHA, not a tag or branch name, because names can be moved. Keep `&&` so that an unreadable commit is an error rather than an empty script that exits 0, and keep `-I` so that a file such as `json.py` in the repository cannot replace the standard library. The temporary file is unique to this check and is removed on exit.
+
+In a full checkout the pinned check requires both the saved commit and the commit recorded when the baseline was generated to be ancestors of `HEAD`. A missing or changed working copy of the manifest fails the check. The pinned check also compares the saved commit against `HEAD` (committed) and the Git index (staged). It lists paths for review when content or file modes differ in either snapshot, even if the working files have identical bytes. Use `git --no-replace-objects diff --no-ext-diff --no-textconv "$SHA" HEAD --` for committed changes, or replace `"$SHA" HEAD` with `--cached "$SHA"` for staged changes.
+
+A shallow checkout cannot establish ancestry and reports a review item. CI requires full history but checks the branch against its own manifest; green CI does not replace a saved-SHA handoff check. Preserve the recorded commits when merging: a squash that drops them will break the ancestry check.
+
+A Git timeout (30 seconds per command), a malformed or internally incomplete manifest, or an unavailable file inventory or Git comparison stops the checker with status 2. Manifest validation checks structure and internal consistency, not authenticity. Accept only status 0 from the pinned strict command, and read the diff behind every finding.
+
+For an optional local inventory, add `--review-ignored` to the Python command. It lists Git-ignored paths, collapsing entire ignored directories, without adding their contents to the baseline. This includes routine caches, so `--strict` will return 1 if any are listed. Keep the names private. This is still a local check: an agent that controls the whole machine could replace Git or Python, so use a fresh clone elsewhere if that matters.
 
 After an intentional, reviewed scope change, regenerate the baseline with `python3 tools/check_scope_drift.py --root . --write-baseline`; it refuses while failures remain unless `--force` is passed, and `--force` prints what it overrides. Hashes reflect Unix line endings, so run the check from a Unix-line-ending checkout.
 
