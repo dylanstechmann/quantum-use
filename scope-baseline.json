@@ -6,10 +6,11 @@
   "frozen_evidence": {
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
-    "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308"
+    "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
+    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "0b255e0cd93445f5b42fb5bc3d618ff3b8fca6a6",
+  "head_commit_at_generation": "811e4dfc160745049a9ba0bdc1ab36236d32a694",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -60,6 +61,7 @@
     "experiments/EXP-002/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
     "experiments/EXP-002/test_exp002.py": "1dfc63318741dd4826cb257d41d1005c52384cc20e5849a92ac4f2bdfa0f8bb2",
+    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "tests/test_scope_drift.py": "edd131fd92785162251cd2affca700cc003f9a5776722d8e3afefffb87c42848",
