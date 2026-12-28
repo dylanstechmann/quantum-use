@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy.linalg import expm
@@ -33,7 +36,8 @@ class Exp001MathTests(unittest.TestCase):
     def test_deterministic_instance_generation_and_positive_objectives(self):
         d1 = exp.generate_instances(num_instances=20, seed=exp.DEFAULT_SEED)
         d2 = exp.generate_instances(num_instances=20, seed=exp.DEFAULT_SEED)
-        self.assertEqual(json.dumps(d1, sort_keys=True), json.dumps(d2, sort_keys=True))
+        self.assertEqual(exp.canonical_json_bytes(d1), exp.canonical_json_bytes(d2))
+        self.assertEqual(exp.canonical_json_bytes(d1), exp.INSTANCES_PATH.read_bytes())
         self.assertEqual(20, len(d1["instances"]))
 
         feas_idx = exp.feasible_state_indices(4, 4)
@@ -45,7 +49,7 @@ class Exp001MathTests(unittest.TestCase):
                 self.assertGreater(exp.evaluate_constrained_objective(inst, bits), 0.0)
 
     def test_qubo_matches_constrained_objective_and_certifies_penalty_dominance(self):
-        dataset = exp.generate_instances(num_instances=5, seed=exp.DEFAULT_SEED)
+        dataset, _ = exp.load_or_generate_instances()
         feas_idx = exp.feasible_state_indices(4, 4)
         feas_mask = np.zeros(1 << 16, dtype=bool)
         feas_mask[feas_idx] = True
@@ -69,7 +73,7 @@ class Exp001MathTests(unittest.TestCase):
             )
 
     def test_highs_milp_matches_exact_bruteforce_on_all_20_instances(self):
-        dataset = exp.generate_instances(num_instances=20, seed=exp.DEFAULT_SEED)
+        dataset, _ = exp.load_or_generate_instances()
         for inst in dataset["instances"]:
             bf = exp.solve_bruteforce_feasible(inst)
             milp_res = exp.solve_milp_highs(inst)
@@ -132,6 +136,125 @@ class Exp001MathTests(unittest.TestCase):
                 r1["qaoa_summary"]["p1"]["mean_exact_feasible_prob_pct"],
                 r2["qaoa_summary"]["p1"]["mean_exact_feasible_prob_pct"],
             )
+            saved = json.loads(res1_path.read_bytes())
+            self.assertEqual(r1["results_sha256"], exp.sha256_file(res1_path))
+            self.assertEqual(saved, {key: value for key, value in r1.items() if key != "results_sha256"})
+            self.assertIsNone(saved["preregistered_thresholds_by_depth"])
+            self.assertIsNone(saved["all_thresholds_met"])
+            self.assertIsInstance(saved["instances"][0]["qaoa"]["p1"]["restarts"][0]["optimizer_converged"], bool)
+            assignments_checked = 0
+            for instance, row in zip(small_data["instances"], saved["instances"], strict=True):
+                for restart in row["qaoa"]["p1"]["restarts"]:
+                    state = restart["best_feasible_state_index"]
+                    if restart["sampled_feasible_shots"]:
+                        bits = exp.bitstring_to_array(state, 16)
+                        self.assertTrue(exp.is_feasible_assignment(bits, 4, 4))
+                        self.assertAlmostEqual(
+                            exp.evaluate_constrained_objective(instance, bits), restart["best_feasible_objective"]
+                        )
+                        assignments_checked += 1
+                    else:
+                        self.assertIsNone(state)
+            self.assertGreater(assignments_checked, 0)
+
+
+class Exp001ReviewTests(unittest.TestCase):
+    def test_existing_paths_are_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            instances = folder / "instances.json"
+            results = folder / "results.json"
+            _, digest = exp.load_or_generate_instances(instances, regenerate=True)
+            self.assertEqual(digest, exp.FROZEN_INSTANCES_SHA256)
+            exp.write_canonical_json(results, {"preserve": True})
+            original_results = results.read_bytes()
+            with patch.object(exp, "solve_milp_highs") as solve:
+                with self.assertRaises(FileExistsError):
+                    exp.run_benchmark(instances_path=instances, results_path=results)
+                with self.assertRaisesRegex(ValueError, "different paths"):
+                    exp.run_benchmark(instances_path=instances, results_path=instances)
+                with self.assertRaises(FileExistsError):
+                    exp.load_or_generate_instances(instances, regenerate=True)
+                solve.assert_not_called()
+            self.assertEqual(exp.sha256_file(instances), digest)
+            self.assertEqual(results.read_bytes(), original_results)
+
+    def test_cli_requires_explicit_output(self):
+        with redirect_stderr(io.StringIO()) as errors, patch.object(exp, "run_benchmark") as run:
+            with self.assertRaises(SystemExit) as exc:
+                exp.main([])
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--results", errors.getvalue())
+        run.assert_not_called()
+
+    def test_missing_and_unexpected_inputs_are_rejected_before_solving(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(exp, "solve_milp_highs") as solve:
+            folder = Path(tmp)
+            instances = folder / "instances.json"
+            results = folder / "results.json"
+            with self.assertRaisesRegex(ValueError, "regular instances JSON file"):
+                exp.run_benchmark(instances_path=instances, results_path=results)
+            self.assertFalse(instances.exists())
+
+            instances.write_bytes(b" " * (exp.MAX_INSTANCES_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                exp.run_benchmark(instances_path=instances, results_path=results)
+
+            data = exp.generate_instances(num_instances=1)
+            data["instances"][0]["num_tasks"] = 3
+            instances.write_bytes(exp.canonical_json_bytes(data))
+            with self.assertRaisesRegex(ValueError, "frozen EXP-001 data or a seeded prefix"):
+                exp.run_benchmark(instances_path=instances, results_path=results)
+            solve.assert_not_called()
+            self.assertFalse(results.exists())
+
+    def test_thresholds_require_one_depth_to_meet_them_all(self):
+        passing = {
+            "instances_with_feasible_best_restart": 20,
+            "mean_best_restart_gap_pct": 0.25,
+            "median_instance_5_restart_time_s": 0.09,
+            "complete_seed_suites": 5,
+            "cross_seed_suite_mean_gap_std_pct": 0.25,
+            "mean_raw_shot_feasible_rate_pct": 55.0,
+        }
+        fast_but_incomplete = dict(passing, mean_best_restart_gap_pct=0.0, complete_seed_suites=4)
+        _, all_met = exp.assess_preregistered_thresholds({"p1": fast_but_incomplete, "p2": passing}, 0.01)
+        self.assertTrue(all_met)
+        scores, all_met = exp.assess_preregistered_thresholds(
+            {"p1": fast_but_incomplete, "p2": dict(passing, median_instance_5_restart_time_s=0.11)}, 0.01
+        )
+        self.assertFalse(all_met)
+        self.assertFalse(scores["p1"]["reliability_met"])
+        self.assertFalse(scores["p2"]["wall_clock_met"])
+
+    def test_historical_receipt_integrity_and_reliability_coverage(self):
+        report = (EXP_DIR.parent / "EXP-001.md").read_text(encoding="utf-8")
+        raw = (EXP_DIR / "results.json").read_bytes()
+        receipt = json.loads(raw)
+        self.assertIn(exp.sha256_bytes(raw), report)
+        self.assertIn(receipt["script_sha256"], report)
+        self.assertEqual(receipt["instances_sha256"], exp.sha256_file(exp.INSTANCES_PATH))
+        entries = receipt["instances"]
+        self.assertEqual(len(entries), 20)
+        summaries = {key: exp.summarize_depth(entries, key) for key in ("p1", "p2", "p3")}
+        for key in ("p1", "p2"):
+            self.assertLess(summaries[key]["complete_seed_suites"], exp.DEFAULT_NUM_RESTARTS)
+            self.assertIsNone(summaries[key]["cross_seed_suite_mean_gap_std_pct"])
+        self.assertEqual(summaries["p3"]["complete_seed_suites"], exp.DEFAULT_NUM_RESTARTS)
+        self.assertAlmostEqual(summaries["p3"]["cross_seed_suite_mean_gap_std_pct"], 0.58966822)
+        for key, summary in summaries.items():
+            restarts = [run for row in entries for run in row["qaoa"][key]["restarts"]]
+            self.assertEqual(len(restarts), 100)
+            total_feasible = sum(run["sampled_feasible_shots"] for run in restarts)
+            self.assertAlmostEqual(
+                summary["mean_raw_shot_feasible_rate_pct"], 100 * total_feasible / (len(restarts) * 4096)
+            )
+        scores, all_met = exp.assess_preregistered_thresholds(
+            summaries, receipt["milp_highs_summary"]["median_solve_time_s"]
+        )
+        self.assertFalse(all_met)
+        for score in scores.values():
+            self.assertEqual(score, receipt["preregistered_thresholds"])
 
 
 if __name__ == "__main__":

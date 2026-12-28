@@ -28,7 +28,8 @@ from scipy.optimize import Bounds, LinearConstraint, milp, minimize
 
 EXP_DIR = Path(__file__).resolve().parent
 INSTANCES_PATH = EXP_DIR / "instances.json"
-RESULTS_PATH = EXP_DIR / "results.json"
+FROZEN_INSTANCES_SHA256 = "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146"
+MAX_INSTANCES_BYTES = 128 * 1024
 
 DEFAULT_SEED = 20261227
 DEFAULT_NUM_INSTANCES = 20
@@ -101,19 +102,43 @@ def generate_instances(
     }
 
 
+def canonical_json_bytes(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+
+
 def write_canonical_json(path: Path, payload: dict[str, Any]) -> str:
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    path.write_bytes(raw)
+    raw = canonical_json_bytes(payload)
+    # Exclusive creation also protects against aliases and files created after preflight.
+    with path.open("xb") as output:
+        output.write(raw)
     return sha256_bytes(raw)
 
 
 def load_or_generate_instances(path: Path = INSTANCES_PATH, regenerate: bool = False) -> tuple[dict[str, Any], str]:
-    if regenerate or not path.exists():
+    if regenerate:
         dataset = generate_instances()
+        if sha256_bytes(canonical_json_bytes(dataset)) != FROZEN_INSTANCES_SHA256:
+            raise ValueError("Generated data differ from the frozen suite; use the recorded dependency versions")
         digest = write_canonical_json(path, dataset)
         return dataset, digest
-    raw = path.read_bytes()
-    return json.loads(raw.decode("utf-8")), sha256_bytes(raw)
+    if not path.is_file():
+        raise ValueError(f"Expected a regular instances JSON file: {path}")
+    with path.open("rb") as source:
+        raw = source.read(MAX_INSTANCES_BYTES + 1)
+    if len(raw) > MAX_INSTANCES_BYTES:
+        raise ValueError(f"Instances JSON exceeds {MAX_INSTANCES_BYTES} bytes: {path}")
+    dataset = json.loads(raw.decode("utf-8"))
+    digest = sha256_bytes(raw)
+    if digest != FROZEN_INSTANCES_SHA256:
+        # Allow seeded prefixes for smoke tests, not arbitrary dimensions or solver inputs.
+        count = dataset.get("num_instances") if isinstance(dataset, dict) else None
+        if (
+            type(count) is not int
+            or not 1 <= count <= DEFAULT_NUM_INSTANCES
+            or canonical_json_bytes(dataset) != canonical_json_bytes(generate_instances(num_instances=count))
+        ):
+            raise ValueError("Instances JSON must match the frozen EXP-001 data or a seeded prefix")
+    return dataset, digest
 
 
 def is_feasible_assignment(bits: np.ndarray, num_robots: int, num_tasks: int) -> bool:
@@ -400,10 +425,14 @@ def run_qaoa_instance(
 
         if feas_shots > 0:
             feas_samples = sampled[feas_mask]
-            feas_objs = cost_diag[feas_samples]
-            best_feas_obj = float(np.min(feas_objs))
-            best_feas_gap_pct = ((best_feas_obj - optimal_obj) / optimal_obj) * 100.0
+            best_feas_state = int(feas_samples[np.argmin(cost_diag[feas_samples])])
+            best_feas_obj = float(cost_diag[best_feas_state])
+            best_feas_gap_pct = (
+                0.0 if math.isclose(best_feas_obj, optimal_obj, rel_tol=0.0, abs_tol=1e-9)
+                else ((best_feas_obj - optimal_obj) / optimal_obj) * 100.0
+            )
         else:
+            best_feas_state = None
             best_feas_obj = None
             best_feas_gap_pct = None
 
@@ -416,6 +445,8 @@ def run_qaoa_instance(
                 "restart": restart_idx,
                 "seed": run_seed,
                 "evals": eval_count,
+                "optimizer_converged": bool(opt.success),
+                "optimizer_status": int(opt.status),
                 "solve_time_s": solve_time_s,
                 "exact_expected_energy": exact_exp_energy,
                 "exact_feasible_prob": exact_feas_prob,
@@ -423,7 +454,9 @@ def run_qaoa_instance(
                 "sampled_feasible_shots": feas_shots,
                 "sampled_feasible_rate": feas_rate,
                 "best_raw_feasible": best_raw_feasible,
+                "best_raw_state_index": best_raw_state,
                 "best_raw_energy": best_raw_energy,
+                "best_feasible_state_index": best_feas_state,
                 "best_feasible_objective": best_feas_obj,
                 "best_feasible_gap_pct": best_feas_gap_pct,
                 "gammas_scaled": [float(g) for g in opt.x[:depth]],
@@ -433,7 +466,6 @@ def run_qaoa_instance(
 
     # Best-of-restarts selection by lowest exact QAOA expected energy (unsupervised by true optimum).
     best_restart = min(seed_runs, key=lambda item: item["exact_expected_energy"])
-    # Pool all 5 restarts' 4,096-shot draws only as a secondary diagnostic; primary metrics track per-seed stats.
     seed_gaps = [item["best_feasible_gap_pct"] for item in seed_runs if item["best_feasible_gap_pct"] is not None]
     seed_feas_rates = [item["sampled_feasible_rate"] for item in seed_runs]
     total_time_s = sum(item["solve_time_s"] for item in seed_runs)
@@ -455,7 +487,7 @@ def run_qaoa_instance(
         "mean_seed_feasible_rate": statistics.mean(seed_feas_rates),
         "feasible_seed_count": len(seed_gaps),
         "mean_seed_gap_pct": statistics.mean(seed_gaps) if seed_gaps else None,
-        "std_seed_gap_pct": statistics.pstdev(seed_gaps) if len(seed_gaps) > 1 else (0.0 if len(seed_gaps) == 1 else None),
+        "std_seed_gap_pct": statistics.pstdev(seed_gaps) if len(seed_gaps) > 1 else None,
         "restarts": seed_runs,
     }
 
@@ -490,7 +522,7 @@ def summarize_depth(instance_results: list[dict[str, Any]], depth_key: str) -> d
         e["std_seed_gap_pct"] for e in entries if e["std_seed_gap_pct"] is not None
     ]
 
-    # Per-seed mean gap across instances where feasible, to compute cross-seed std of suite mean gap.
+    # Seed means used for reliability must cover the same complete suite.
     num_restarts = len(entries[0]["restarts"])
     suite_mean_gap_by_seed: list[float] = []
     for s_idx in range(num_restarts):
@@ -499,7 +531,7 @@ def summarize_depth(instance_results: list[dict[str, Any]], depth_key: str) -> d
             for e in entries
             if e["restarts"][s_idx]["best_feasible_gap_pct"] is not None
         ]
-        if s_gaps:
+        if len(s_gaps) == n_inst:
             suite_mean_gap_by_seed.append(statistics.mean(s_gaps))
 
     return {
@@ -512,12 +544,14 @@ def summarize_depth(instance_results: list[dict[str, Any]], depth_key: str) -> d
         "total_instances": n_inst,
         "seed_runs_with_feasible_shot": len(all_seed_gaps),
         "total_seed_runs": len(all_seed_feas_rates),
+        "complete_seed_suites": len(suite_mean_gap_by_seed),
         "mean_best_restart_gap_pct": statistics.mean(best_restart_gaps) if best_restart_gaps else None,
         "median_best_restart_gap_pct": statistics.median(best_restart_gaps) if best_restart_gaps else None,
         "mean_all_seeds_gap_pct": statistics.mean(all_seed_gaps) if all_seed_gaps else None,
         "mean_per_instance_seed_gap_std_pct": statistics.mean(per_instance_seed_stds) if per_instance_seed_stds else None,
         "cross_seed_suite_mean_gap_std_pct": (
-            statistics.pstdev(suite_mean_gap_by_seed) if len(suite_mean_gap_by_seed) > 1 else None
+            statistics.pstdev(suite_mean_gap_by_seed)
+            if len(suite_mean_gap_by_seed) == num_restarts and num_restarts > 1 else None
         ),
         "mean_raw_shot_feasible_rate_pct": statistics.mean(all_seed_feas_rates) * 100.0,
         "max_raw_shot_feasible_rate_pct": max(all_seed_feas_rates) * 100.0,
@@ -530,16 +564,57 @@ def summarize_depth(instance_results: list[dict[str, Any]], depth_key: str) -> d
     }
 
 
+def assess_preregistered_thresholds(
+    summaries: dict[str, dict[str, Any]], milp_median_s: float
+) -> tuple[dict[str, dict[str, bool]], bool]:
+    """Score each depth separately; one configuration must meet every threshold."""
+    by_depth = {}
+    for depth, summary in summaries.items():
+        all_instances_feasible = summary["instances_with_feasible_best_restart"] == DEFAULT_NUM_INSTANCES
+        mean_gap = summary["mean_best_restart_gap_pct"]
+        seed_std = summary["cross_seed_suite_mean_gap_std_pct"]
+        by_depth[depth] = {
+            "task_quality_met": all_instances_feasible and mean_gap is not None and mean_gap <= 1.0,
+            "wall_clock_met": summary["median_instance_5_restart_time_s"] <= max(milp_median_s, 0.10),
+            "cost_met": True,  # Local CPU only, no provider charges.
+            "reliability_met": (
+                all_instances_feasible
+                and summary["complete_seed_suites"] == DEFAULT_NUM_RESTARTS
+                and seed_std is not None
+                and seed_std <= 0.5
+            ),
+            "feasibility_rate_met": summary["mean_raw_shot_feasible_rate_pct"] >= 50.0,
+        }
+    return by_depth, any(all(thresholds.values()) for thresholds in by_depth.values())
+
+
 def run_benchmark(
+    *,
+    results_path: Path,
     instances_path: Path = INSTANCES_PATH,
-    results_path: Path = RESULTS_PATH,
     regenerate: bool = False,
     depths: tuple[int, ...] = DEFAULT_DEPTHS,
     num_restarts: int = DEFAULT_NUM_RESTARTS,
     maxiter: int = DEFAULT_MAXITER,
     shots: int = DEFAULT_SHOTS,
 ) -> dict[str, Any]:
+    if not depths or len(set(depths)) != len(depths) or set(depths) - set(DEFAULT_DEPTHS):
+        raise ValueError("Depths must be a nonempty selection of distinct values from 1, 2, 3")
+    if not (
+        1 <= num_restarts <= DEFAULT_NUM_RESTARTS
+        and 1 <= maxiter <= DEFAULT_MAXITER
+        and 1 <= shots <= DEFAULT_SHOTS
+    ):
+        raise ValueError("Restarts, iterations and shots must be positive and within the EXP-001 budgets")
+    if results_path.resolve() == instances_path.resolve():
+        raise ValueError("Results and instances must use different paths")
+    if os.path.lexists(results_path):
+        raise FileExistsError(f"Refusing to overwrite results path: {results_path}")
+    if not results_path.parent.is_dir():
+        raise ValueError(f"Results directory does not exist: {results_path.parent}")
+
     suite_start = time.perf_counter()
+    script_sha256 = sha256_file(Path(__file__).resolve())
     dataset, instances_sha256 = load_or_generate_instances(instances_path, regenerate=regenerate)
     r_cnt = int(dataset["num_robots"])
     t_cnt = int(dataset["num_tasks"])
@@ -552,16 +627,19 @@ def run_benchmark(
     for idx, instance in enumerate(dataset["instances"]):
         bruteforce = solve_bruteforce_feasible(instance)
         milp_res = solve_milp_highs(instance)
-        if not milp_res["feasible"] or abs(milp_res["objective"] - bruteforce["objective"]) > 1e-7:
+        if not milp_res["feasible"] or not all(
+            math.isclose(milp_res[key], bruteforce["objective"], rel_tol=0.0, abs_tol=1e-7)
+            for key in ("objective", "milp_fun")
+        ):
             raise AssertionError(
                 f"HiGHS MILP mismatch on {instance['instance_id']}: "
-                f"milp={milp_res['objective']} vs bruteforce={bruteforce['objective']}"
+                f"assignment={milp_res['objective']}, solver={milp_res['milp_fun']}, exact={bruteforce['objective']}"
             )
 
         cost_diag, zz_pairs = qubo_diagonal_energies(instance)
         # Certify that QUBO global minimum equals exact constrained optimum across all 2^16 states.
         qubo_min = float(np.min(cost_diag))
-        if abs(qubo_min - bruteforce["objective"]) > 1e-7:
+        if not math.isclose(qubo_min, bruteforce["objective"], rel_tol=0.0, abs_tol=1e-7):
             raise AssertionError(
                 f"QUBO penalty certification failed on {instance['instance_id']}: "
                 f"qubo_min={qubo_min} vs exact_opt={bruteforce['objective']}"
@@ -608,40 +686,32 @@ def run_benchmark(
     }
 
     qaoa_summaries = {f"p{p}": summarize_depth(instance_results, f"p{p}") for p in depths}
-    best_depth_key = min(
+    best_quality_depth = min(
         qaoa_summaries,
         key=lambda k: (
             -(qaoa_summaries[k]["instances_with_feasible_best_restart"]),
             qaoa_summaries[k]["mean_best_restart_gap_pct"]
             if qaoa_summaries[k]["mean_best_restart_gap_pct"] is not None
             else math.inf,
+            qaoa_summaries[k]["depth"],
         ),
     )
-    best_q = qaoa_summaries[best_depth_key]
-
-    thresholds = {
-        "task_quality_met": (
-            best_q["instances_with_feasible_best_restart"] == len(instance_results)
-            and best_q["mean_best_restart_gap_pct"] is not None
-            and best_q["mean_best_restart_gap_pct"] <= 1.0
-        ),
-        "wall_clock_met": (
-            best_q["median_instance_5_restart_time_s"] <= max(milp_summary["median_solve_time_s"], 0.10)
-        ),
-        "cost_met": True,
-        "reliability_met": (
-            best_q["instances_with_feasible_best_restart"] == len(instance_results)
-            and best_q["cross_seed_suite_mean_gap_std_pct"] is not None
-            and best_q["cross_seed_suite_mean_gap_std_pct"] <= 0.5
-        ),
-        "feasibility_rate_met": best_q["mean_raw_shot_feasible_rate_pct"] >= 50.0,
-    }
+    preregistered = (
+        instances_sha256 == FROZEN_INSTANCES_SHA256
+        and depths == DEFAULT_DEPTHS
+        and (num_restarts, maxiter, shots) == (DEFAULT_NUM_RESTARTS, DEFAULT_MAXITER, DEFAULT_SHOTS)
+    )
+    thresholds, all_met = (
+        assess_preregistered_thresholds(qaoa_summaries, milp_summary["median_solve_time_s"])
+        if preregistered else (None, None)
+    )
 
     total_elapsed = time.perf_counter() - suite_start
     payload: dict[str, Any] = {
+        "schema_version": 2,
         "experiment_id": "EXP-001",
         "execution_type": "ideal simulator",
-        "script_sha256": sha256_file(Path(__file__).resolve()),
+        "script_sha256": script_sha256,
         "instances_sha256": instances_sha256,
         "host": {
             "python_version": sys.version.split()[0],
@@ -670,9 +740,9 @@ def run_benchmark(
         "total_benchmark_wall_time_s": total_elapsed,
         "milp_highs_summary": milp_summary,
         "qaoa_summary": qaoa_summaries,
-        "best_qaoa_depth": best_depth_key,
-        "preregistered_thresholds": thresholds,
-        "all_thresholds_met": all(thresholds.values()),
+        "best_quality_depth": best_quality_depth,
+        "preregistered_thresholds_by_depth": thresholds,
+        "all_thresholds_met": all_met,
         "instances": instance_results,
     }
     results_sha256 = write_canonical_json(results_path, payload)
@@ -682,16 +752,21 @@ def run_benchmark(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--regenerate", action="store_true", help="regenerate instances.json from seed")
+    parser.add_argument("--regenerate", action="store_true", help="generate the frozen dataset at a new --instances path")
     parser.add_argument("--instances", type=Path, default=INSTANCES_PATH, help="path to instances.json")
-    parser.add_argument("--results", type=Path, default=RESULTS_PATH, help="path to results.json")
+    parser.add_argument("--results", type=Path, required=True, help="new results JSON path (never overwritten)")
     args = parser.parse_args(argv)
+    if args.regenerate and args.instances.resolve() == INSTANCES_PATH:
+        parser.error("--regenerate requires a new --instances path, not the frozen input")
 
-    summary = run_benchmark(
-        instances_path=args.instances,
-        results_path=args.results,
-        regenerate=args.regenerate,
-    )
+    try:
+        summary = run_benchmark(
+            instances_path=args.instances,
+            results_path=args.results,
+            regenerate=args.regenerate,
+        )
+    except (OSError, ValueError, RecursionError) as exc:
+        parser.error(str(exc))
     print(f"EXP-001 complete in {summary['total_benchmark_wall_time_s']:.2f}s")
     print(f"instances.json SHA-256: {summary['instances_sha256']}")
     print(f"results.json   SHA-256: {summary['results_sha256']}")
@@ -709,7 +784,10 @@ def main(argv: list[str] | None = None) -> int:
             f"exact_p_feas={q['mean_exact_feasible_prob_pct']:.3f}%, "
             f"median_5x_time={q['median_instance_5_restart_time_s']:.2f}s"
         )
-    print(f"Thresholds met: {summary['preregistered_thresholds']} (all={summary['all_thresholds_met']})")
+    if summary["preregistered_thresholds_by_depth"] is None:
+        print("Preregistered thresholds not scored for this input/configuration.")
+    else:
+        print(f"Thresholds by depth: {summary['preregistered_thresholds_by_depth']} (all={summary['all_thresholds_met']})")
     return 0
 
 
