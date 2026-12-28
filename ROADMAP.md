@@ -1,0 +1,94 @@
+# Development roadmap — quantum-use
+
+Last updated: `2026-12-28` (AI-assisted draft; owner review pending).
+
+`quantum-use` is a personal hobby and learning evidence ledger for quantum-computing experiments across the owner's projects. Its job is to test specific, preregistered hypotheses against strong classical baselines, keep negative and inconclusive results intact, and stop or defer lines of work when simpler classical methods already solve the problem.
+
+## Current baseline
+
+- **Executed experiments (both agent-run, `Human review: not reviewed`, verdict `worked-no-advantage`):**
+  - [`EXP-001`](experiments/EXP-001.md): 16-qubit (4x4) Penalty-QUBO QAOA vs. `SciPy HiGHS` MILP (`Project decision: defer`).
+  - [`EXP-002`](experiments/EXP-002.md): Constraint-preserving `swap` and `xy` QAOA mixers on `n = 4..8` vs. tuned `OR-Tools CP-SAT`, `HiGHS`, and restarted local search (`Project decision: continue research` under the preregistered rule, with caveats: failed stricter candidate counting at `n = 4..7`, barely under `0.50` at `n = 8`, and its simple two-qubit gate-error tolerance `1.2e-4` at `n = 8` is tighter than the `7.9e-4` Helios average cited in `EXP-002` but close to a reported `8.4e-5` trapped-ion estimate).
+- **Preregistered next experiment (`planned`, not yet executed):**
+  - [`EXP-003`](experiments/EXP-003.md): Noisy full-qubit circuit simulation (`n = 3, 4`) and zero-tuning extrapolated-angle scaling (`n = 9, 10`) under stricter accounting and a stronger classical tabu-search heuristic.
+- **Ledger and integrity tooling (Python 3.10+ stdlib-only):**
+  - `tools/validate_experiments.py` — structural and cross-file ledger validator.
+  - `tools/check_scope_drift.py` — pinned anti-narrowing and handoff integrity checker against `scope-baseline.json`.
+  - `tools/export_ledger_summary.py` — deterministic, fail-closed JSON ledger summary exporter.
+- **Workspace context:** See the [2026-12-28 portfolio bottleneck review](reviews/2026-12-28-portfolio-bottleneck-review.md) and [CANDIDATES.md](CANDIDATES.md).
+
+## Non-goals and standing guardrails
+
+- **No quantum hype or retrofitted goals:** Never rewrite preregistered hypotheses, useful thresholds, frozen evidence hashes, verdicts, or negative outcomes after seeing results.
+- **No premature hardware spend:** Do not run cloud GPUs or physical QPUs until cheaper tiers justify a specific, preregistered technical question.
+- **No artificial coupling to sibling repos:** Keep `quantum-use` standalone and offline-testable; vendor or generate small public/synthetic benchmark inputs with pinned SHA-256 hashes inside `experiments/<ID>/`.
+- **Keep core tooling dependency-free:** Core tools under `tools/` remain pure Python standard library; heavy scientific and quantum dependencies stay isolated in per-experiment `experiments/<ID>/requirements.txt` files.
+- **Preserve Git ancestry:** Merge pull requests without squashing away commits referenced by `scope-baseline.json` (`head_commit_at_generation`), so pinned handoff ancestry checks remain valid.
+
+## Compute-tier escalation ladder
+
+Every candidate moves strictly from cheaper to more expensive tiers and stops as soon as a classical baseline or noise floor settles the question:
+
+| Tier | Execution type | Spend limit | Entry requirement | Stop / defer condition |
+| --- | --- | --- | --- | --- |
+| Tier 0 | Classical benchmark only (local CPU) | `0.00 USD` | Candidate linked to a concrete workspace problem | Strong classical solver (`HiGHS`, `CP-SAT`, tabu search, `PySCF`) already meets project accuracy and latency targets |
+| Tier 1 | `ideal simulator` or `noisy simulator` (local CPU) | `0.00 USD` | Preregistered `planned` report committed before code execution | Fails preregistered quality, feasibility, stricter sample-efficiency, or realistic gate-noise thresholds |
+| Tier 2 | `classical GPU simulation` (opt-in Colab or local GPU) | Explicit owner-approved CU / time cap | Tier 1 pilot passes or motivates a specific larger statevector/trajectory regime; manual dispatch with secret scan and provenance receipt | GPU-scale simulation fails primary threshold or shows no credible scaling path |
+| Tier 3 | `physical QPU` | Explicit owner-approved dollar cap | Tier 1/2 noisy simulation clears thresholds at realistic device error rates, OR a concrete hardware-only question is preregistered | Exceeds cost/queue budget, fails task validity, or shows no project advantage |
+
+## Prioritized development phases
+
+### Phase 1 — Owner review and stacked PR consolidation (owner-gated)
+
+- **Goal:** Establish a human-reviewed baseline on `main` for the existing ledger, `EXP-001`, `EXP-002`, and handoff integrity tooling.
+- **Steps:**
+  1. Owner reviews the open stacked PRs for `EXP-001`, `EXP-002`, and this planning wave, inspecting the frozen receipts and `EXP-002` caveats.
+  2. Merge with commit history preserved (no history-dropping squash) so `check_scope_drift.py` ancestry verification stays intact.
+  3. Only after human review, update `Human review` fields with reviewer name, scope, and revision, and refresh `scope-baseline.json`.
+- **Exit gate:** `main` passes CI across all matrix jobs and has explicit human review recorded where reviewed.
+
+### Phase 2 — Execute `EXP-003` (robotics assignment: noisy circuits and `n = 9, 10` extrapolated scaling)
+
+- **Goal:** Resolve the `continue research` trigger recorded in [`EXP-002`](experiments/EXP-002.md) on local CPU (`0.00 USD`) before considering any GPU or QPU spend.
+- **Scope (preregistered in [`experiments/EXP-003.md`](experiments/EXP-003.md)):**
+  1. **Part A — Zero-tuning angle extrapolation at `n = 9` (`9! = 362,880`) and `n = 10` (`10! = 3,628,800`):** Freeze two parameter-free angle protocols derived strictly from `EXP-002`'s committed `tuning.json` (`frozen-n8` and OLS `linear-extrap` over `n = 4..8`) at `p = 2, 3`. Evaluate on fresh seeded instances against stricter accounting (no-repeat local search + `p + 1` cost layers), **tabu search** (a stronger classical QAP heuristic), and tuned `HiGHS` / `OR-Tools CP-SAT`.
+  2. **Part B — Full-qubit noisy simulation at `n = 3` (10 qubits) and `n = 4` (17 qubits):** Simulate the full gate-by-gate `swap` circuit (with and without `O(n^3)` permutation state preparation) under depolarizing two-qubit error rates (`0`, `1e-4`, `3e-4`, `8e-4`, `2e-3`), single-qubit errors (`p_2q / 10`), and readout bit-flip errors (`0`, `1e-3`). Measure real leakage out of the `n!` permutation subspace and test whether `EXP-002`'s Check 5 survival bound is optimistic or conservative.
+  3. **Receipt and tests:** Pin `instances.json`, `results.json`, and `test_exp003.py` in CI using the same immutable-receipt pattern as `EXP-001` and `EXP-002`.
+- **Kill / defer switch:** Set the synthetic robotics-QAP track decision to `defer` if no frozen extrapolated configuration keeps the stricter-accounting median ratio `<= 0.50` at both `n = 9` and `n = 10`, or if tabu search eliminates the sample-count gap, or if `p_2q = 1e-4` drives raw feasibility below `50%` or the noisy stricter ratio above `0.50`. Only reopen if real scheduling traces from a workspace project cause `CP-SAT` and `HiGHS` to miss a concrete latency limit.
+
+### Phase 3 — Classical-first electronic-structure pilot (`EXP-004` candidate)
+
+- **Goal:** Turn the coarse `regen-workbench` molecular electronic-structure candidate into a concrete, falsifiable active-space benchmark without overclaiming biological or docking relevance.
+- **Prerequisite (Tier 0):**
+  1. Freeze a small, self-contained public molecular geometry relevant to the portfolio's chemistry discussions — specifically a strongly correlated model binuclear copper-dioxygen (`[Cu2O2]^2+` bis-mu-oxo vs. side-on peroxo isomerization, analogous to the dicopper core of tyrosinase/TYRP1) or a small phenolic ester hydrolysis barrier — in `4` to `8` spatial active orbitals (`8` to `16` spin-orbitals).
+  2. Run classical `PySCF` baselines (`RHF`/`UHF`, `MP2`, `CCSD(T)`, exact active-space `CASCI`/`FCI`) and freeze the exact active-space Hamiltonian (`FCIDUMP` + Jordan-Wigner qubit operator with pinned SHA-256).
+- **Quantum experiment (`EXP-004`, only after Tier-0 Hamiltonian and classical times are frozen):**
+  - Compare ideal and noisy VQE (UCCSD and symmetry-preserving hardware-efficient ansatze) plus fault-tolerant QPE resource estimates against exact active-space FCI (`<= 1.6 mHa` chemical accuracy target) and `PySCF` runtime.
+- **Kill / defer switch:** Record `worked-no-advantage` and `defer` if classical `PySCF` `CASCI`/`CCSD(T)` achieves chemical accuracy in seconds while noisy VQE fails chemical accuracy, shot-budget, or noise thresholds — and explicitly state that a small model cluster does not resolve receptor-structure blockers in `regen-workbench` or `reversible-iris-color-change`.
+
+### Phase 4 — Real-data combinatorial grounding (`microgrid-mail` and scaled OCE benchmarks)
+
+- **Goal:** Test whether any real discrete optimization problem from the owner's sibling projects actually challenges classical solvers before writing another synthetic QUBO benchmark.
+- **Steps (Tier 0 first):**
+  1. **`microgrid-mail`:** Port the 24-hour interrupted microgrid BESS/DG/grid dispatch model on public NREL/OpenEI data into a self-contained Python `SciPy HiGHS` MILP and exact DP baseline, recording exact solve time and optimality gap.
+  2. **Escalation gate (`EXP-005` candidate):** Only preregister a quantum QUBO/QAOA comparison if a well-motivated combinatorial extension (for example, coupled multi-microgrid dispatch with binary commitment/minimum-up-down constraints or a scaled `open-construction-equipment` multi-site scheduling / 2D plate-nesting suite) causes `HiGHS` and `CP-SAT` to miss a concrete latency or optimality target.
+  3. Otherwise keep both rows marked `deferred` / `classically solved` in `CANDIDATES.md` and document the classical benchmark as a review note.
+
+### Phase 5 — Ledger, audit, and reproducibility tooling
+
+- **Implemented now:**
+  - `tools/export_ledger_summary.py` (+ unit tests): deterministic, pure-stdlib, fail-closed JSON summary of validated experiments, verdicts, decisions, human-review status, candidates, and scope-baseline pins for offline checks or future portfolio hubs.
+- **Next concrete tooling milestones (add only when needed by an experiment wave):**
+  1. **Opt-in artifact hash verification (`tools/validate_experiments.py --verify-hashes`):** When requested explicitly, resolve relative local artifact paths cited alongside `SHA-256:` digests in executed reports and verify that on-disk bytes match the report claims (fail closed on path traversal or symlinks; keep default validation unchanged).
+  2. **Bounded GPU-simulation provenance helper (if Tier 2 is ever triggered):** Add an opt-in receipt schema and check for `classical GPU simulation` runs (recording exact GPU model, driver/CUDA version, CU/wall-clock budget cap, and seed/hash pins) modeled on the fail-closed manual dispatch discipline used elsewhere in the workspace.
+  3. **Physical-QPU preflight checklist (if Tier 3 is ever triggered):** Require an owner-signed budget/device entry in the preregistered `planned` report before running any QPU submission, paired with automated calibration-date, shot-count, queue-time, and cost validation already enforced by `tools/validate_experiments.py`.
+
+## How each development wave is verified
+
+1. `python3 tools/validate_experiments.py --root .` exits `0`.
+2. `python3 -m unittest discover -s tests -v` passes on Linux and Windows in CI.
+3. `python3 tools/export_ledger_summary.py --root .` exits `0` and emits valid canonical JSON matching the ledger.
+4. Experiment-specific receipt suites (`experiments/EXP-*/test_exp*.py`) pass with frozen input/output hashes intact.
+5. `python3 tools/check_scope_drift.py --root . --strict` exits `0` (and pre-refresh diff against the previous saved commit SHA has zero `FAIL` items unless an intentional checker/validator change was reviewed).
+6. `python3 .claude/skills/secrets-guard/scripts/scan_secrets.py --staged` is clean before every commit.
+7. Green waves are tagged on their wave branch via `checkpoint_portfolio.py` with `origin/main` untouched.

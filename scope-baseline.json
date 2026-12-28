@@ -1,7 +1,9 @@
 {
   "candidates": [
     "Molecular electronic-structure subproblem",
-    "Discrete assignment or scheduling subproblem"
+    "Discrete assignment or scheduling subproblem",
+    "Interrupted microgrid energy dispatch",
+    "Multi-site workshop, hull-block, or plate-nesting scheduling"
   ],
   "frozen_evidence": {
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -12,7 +14,7 @@
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "c4c2dc9b9a8e5b0fea9b18fd54e42e584494a415",
+  "head_commit_at_generation": "532260a200f88def19cabd0fe40f0371fdc2a5b2",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -23,6 +25,11 @@
       "execution": "ideal simulator",
       "project": "robotics-assignment-qubo",
       "verdict": "worked-no-advantage"
+    },
+    "EXP-003": {
+      "execution": "noisy simulator",
+      "project": "robotics-assignment-qubo",
+      "verdict": "planned"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -44,11 +51,12 @@
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "ab5c21deb01e5f4acc8e90d0b5784fb1df84a4232b35c21a15eee6361ae93fa7",
+    "CANDIDATES.md": "0b26a2322b29c302d08d0a988025683edcd0aae308d7a71db9b6f47794eb1248",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "9c67a9141a923720872550800296d796ebe4d0e278f6e1b8e66a61bfe6404bdf",
+    "EXPERIMENTS.md": "90173e24b6c0a6afc302b85efa7a966102496c8495752a0f0919dca4a994c0e0",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "c7dfd893664fb7846fd5c7ab08b09f9398b05e544c93c3564f7b24706dc7cae2",
+    "README.md": "ff131c5adbc705e379a2e4091252ddd212b47168347d767ec93e07a440b677dd",
+    "ROADMAP.md": "cb46ce78b43f073716d73a47ca36388450e9ad680fd08e1353c5345cee7a5757",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -67,11 +75,15 @@
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
     "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
+    "experiments/EXP-003.md": "7854065c0ba57d53f53857a7ffae454d0ad396d58e354772fbb3698135635643",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
+    "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
+    "tests/test_export_ledger_summary.py": "5c8a6958a959b6eafb040af7e907624ed7f810cb61984f4b883e98ec7a941513",
     "tests/test_scope_drift.py": "e7dec4f2c598922e5be9082476134490ddb77b339bf72d109fcf56969c12fbb3",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
     "tools/check_scope_drift.py": "9ae45aba8a9156c3b643b73f9953fc34459d213c582123794be25800717b0f6e",
+    "tools/export_ledger_summary.py": "4017ca1e754fee7f5b073094cfc2f6bdc74265d787117f45576b35acd1a81fa8",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -146,6 +158,40 @@
         "Standard deviation of the suite-mean gap across 5 runs <= 0.5 percentage points, with every run valid on every instance"
       ],
       "verdict": "worked-no-advantage"
+    },
+    "experiments/EXP-003.md": {
+      "change_decision_length": 7,
+      "claimed_hashes": [
+        "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
+        "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
+      ],
+      "execution_type": "noisy simulator",
+      "headings": [
+        "Record",
+        "Project question and hypothesis",
+        "Method and execution",
+        "Preregistered analysis rules",
+        "Baseline and measurements",
+        "Results",
+        "Decision"
+      ],
+      "human_review": "not reviewed",
+      "limitations_length": 506,
+      "preregistered_text": {
+        "Hypothesis": "Swap-mixer QAOA at depth p = 2 or 3 using frozen angles extrapolated strictly from `EXP-002` (`n = 4..8`, zero target-size tuning) maintains a median stricter-accounting candidate ratio `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10`, and retains `>= 50%` raw feasible shots and stricter-accounting ratio `<= 0.50` under full-qubit depolarizing gate noise at two-qubit error rate `p_2q = 1e-4`.",
+        "Success threshold": "One frozen `(protocol, depth)` configuration meets all primary conditions simultaneously: (1) under stricter accounting (each depth-p shot counts as `p + 1` evaluations; classical search counts distinct scored assignments without repeats), the median QAOA-to-classical candidate ratio for a 99% chance of an optimum is `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` using only angles extrapolated from `EXP-002` `tuning.json`; and (2) under full-qubit noisy circuit simulation at `n = 3` (10 qubits) and `n = 4` (17 qubits) with two-qubit depolarizing error `p_2q = 1e-4`, single-qubit error `p_1q = 1e-5`, and readout error `p_ro = 1e-3`, raw shot feasibility remains `>= 50%` and the noisy stricter-accounting ratio stays `<= 0.50` (including the state-preparation error budget)."
+      },
+      "project_decision": "unknown",
+      "sha256": "7854065c0ba57d53f53857a7ffae454d0ad396d58e354772fbb3698135635643",
+      "thresholds": [
+        "Median QAOA (`(p + 1) * shots_99`) / classical distinct-evaluated candidates `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` (Part A) and at `p_2q = 1e-4` on `n = 3, 4` (Part B)",
+        "`>= 50%` of raw shots remain valid bijective assignments at `p_2q = 1e-4`, `p_1q = 1e-5`, `p_ro = 1e-3` at `n = 3` and `n = 4`, including state-preparation noise",
+        "Mean best-feasible optimality gap `<= 1.0%` across `4,096` shots with a valid assignment on every instance at every size",
+        "Median simulator time per instance `<=` faster tuned exact solver (`CP-SAT` or `HiGHS`), or `<= 0.10 s`; `0 s` queue time",
+        "`<= 0.00 USD` marginal provider cost",
+        "Cross-seed std of suite-mean optimality gap `<= 0.5` percentage points across `5` seeds with `100%` per-run instance validity"
+      ],
+      "verdict": "planned"
     }
   },
   "schema_version": 1,
@@ -401,6 +447,26 @@
         "test_recorded_runs_follow_the_selection_rule",
         "test_recorded_assignments_and_optima_are_correct",
         "test_recorded_angles_reproduce_the_recorded_probabilities"
+      ],
+      "skip_markers": 0
+    },
+    "tests/test_export_ledger_summary.py": {
+      "assertions": 90,
+      "methods": [
+        "test_valid_ledger_exports_deterministic_summary",
+        "test_invalid_ledger_fails_closed_and_writes_no_output",
+        "test_out_no_overwrite_force_and_check_round_trip",
+        "test_symlink_output_is_rejected_even_with_force",
+        "test_symlink_parent_and_non_regular_output_are_rejected",
+        "test_malformed_scope_baseline_fails_closed",
+        "test_valid_scope_baseline_metadata_is_summarized",
+        "test_symlink_candidates_file_fails_closed",
+        "test_input_lstat_symlink_fails_closed",
+        "test_candidates_file_without_table_fails_closed",
+        "test_short_writes_are_completed",
+        "test_failed_write_cleans_up_or_preserves_existing_summary",
+        "test_invalid_cli_flag_combinations_exit_two",
+        "test_live_repository_exports_consistent_summary"
       ],
       "skip_markers": 0
     },
