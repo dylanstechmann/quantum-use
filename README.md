@@ -52,6 +52,24 @@ The validator is read-only and examines only `EXPERIMENTS.md` and direct `experi
 
 It does not execute experiment code, contact providers, or establish scientific validity, fairness, review authenticity, or quantum advantage.
 
+### Scope drift check
+
+`scope-baseline.json` records the reviewed state of the ledger's scope documents: experiment reports, preregistered thresholds, verdicts, decisions, artifact hashes, index rows, candidates, test methods, validator diagnostic rules, CI workflow steps, experiment-runner limits, and agent instruction files. Compare a working tree against it with:
+
+```sh
+python3 tools/check_scope_drift.py --root .
+```
+
+Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Other edits to protected scope files are listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases in scope documents that read like suppression instructions. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
+
+If the working tree itself may have been modified, run the checker from a trusted git ref instead of from the working copy:
+
+```sh
+git show <trusted-ref>:tools/check_scope_drift.py | python3 - --root . --baseline-ref <trusted-ref>
+```
+
+After an intentional, reviewed scope change, regenerate the baseline with `python3 tools/check_scope_drift.py --root . --write-baseline`; it refuses while failures remain unless `--force` is passed. Hashes reflect Unix line endings, so run the check from a Unix-line-ending checkout.
+
 ## Credentials and attribution
 
 Keep credentials in a local secret store or environment variables. `.gitignore` excludes common quantum-provider credential files, but verify `git status` before committing. Rotate any credential that has been pushed to a remote repository.

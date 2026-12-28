@@ -41,6 +41,9 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Validate experiment ledger structure
         run: python tools/validate_experiments.py --root .
+      - name: Check for scope-narrowing drift against baseline
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: python tools/check_scope_drift.py --root .
       - name: Install EXP-001 reproduction dependencies
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: >-
