@@ -8,7 +8,7 @@
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "6160f644cfd43cae2cbee998a30f5042dc7b1522",
+  "head_commit_at_generation": "08736cbbf5261fef120e380f56a1401202bf1912",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -29,7 +29,9 @@
     ".claude/skills/secrets-guard/scripts/scan_secrets.py": "20bcc087c8f2e013199f6db8b6624b54033ec7ac3891271d7c351a61395ff95d",
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
+    ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
     ".github/workflows/validate.yml": "e6da19036665cf3bc52123c0ba02c1b6824b13b432e2237866b3717251e26f9e",
+    ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
@@ -37,7 +39,8 @@
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "5aa4c3e07b722f34d109662ef0cc501dfdbd56fa689975d9842c84bd9981b1b6",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "154ba8b26a219f27c70a59200e52c3f1072e08eaf3fc657639b7354385a5e255",
+    "README.md": "cc6df709fb080ea77aa33263634dfc8da641793eaa799efa0bb679731236acba",
+    "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
     "experiments/EXP-001/requirements.txt": "7023242b770d49ce9ecb20d09f5fe72417242ce3c99aa142bd6cbd175a4d4753",
@@ -46,9 +49,9 @@
     "experiments/EXP-001/test_exp001.py": "6e316be40d3fcbc9a60b2973f24518cec192f7315003eee568303e9822e1c759",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
-    "tests/test_scope_drift.py": "eb1082c670957e4ebddb58190c16717c724cac92c7b753b6446b0448823776d9",
+    "tests/test_scope_drift.py": "edd131fd92785162251cd2affca700cc003f9a5776722d8e3afefffb87c42848",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
-    "tools/check_scope_drift.py": "1156775da430c96e1087902032cdec75b02a7955b0bf1054a2c3bb32913aaeff",
+    "tools/check_scope_drift.py": "0ba2da558b27a0a8855d86ef98bcab8e6a4712283aa18895ded833a9141967ac",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
   "reports": {
@@ -71,6 +74,10 @@
       ],
       "human_review": "not reviewed",
       "limitations_length": 575,
+      "preregistered_text": {
+        "Hypothesis": "A noiseless statevector Penalty-QUBO QAOA simulation (`p = 1, 2, 3`, standard X-mixer, COBYLA multi-start optimization) might recover near-optimal feasible assignments on bounded 16-variable quadratic robotics assignment instances without requiring an explicit classical branch-and-bound MILP solver.",
+        "Success threshold": "Mean best-feasible optimality gap <= 1.0% across all 20 instances (20/20 feasible), median per-instance solve time <= 1.0x SciPy HiGHS MILP (or <= 0.10 s/instance) at <= 0.00 USD marginal cost, cross-seed optimality-gap std <= 0.5 percentage points, and >= 50.0% raw constraint-feasibility rate across 4,096 sampled shots without classical repair."
+      },
       "project_decision": "defer",
       "sha256": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
       "thresholds": [
@@ -153,7 +160,7 @@
       "skip_markers": 0
     },
     "tests/test_scope_drift.py": {
-      "assertions": 67,
+      "assertions": 95,
       "methods": [
         "test_clean_fixture_passes_with_no_findings",
         "test_removed_test_method_fails",
@@ -180,9 +187,17 @@
         "test_report_prose_edit_is_review_only",
         "test_watch_phrase_added_to_scope_doc_is_reported_for_review",
         "test_write_baseline_refuses_while_checks_fail_and_allows_force",
+        "test_new_files_that_can_run_or_shadow_modules_are_listed",
+        "test_planned_experiment_may_record_its_first_execution",
+        "test_execution_cannot_move_the_preregistered_goalposts",
+        "test_unavailable_git_is_not_a_silent_pass",
         "test_missing_baseline_is_usage_error",
         "test_invalid_arguments_are_usage_error",
         "test_baseline_ref_detects_removed_test_and_tampered_manifest",
+        "test_moved_tag_is_flagged_and_recorded_sha_still_detects_tampering",
+        "test_isolated_copy_ignores_planted_standard_library_module",
+        "test_unknown_ref_is_an_error",
+        "test_new_unignored_file_anywhere_is_listed",
         "test_shallow_clone_skips_history_ancestry_check",
         "test_rewritten_history_fails"
       ],

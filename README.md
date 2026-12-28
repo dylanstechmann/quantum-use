@@ -60,15 +60,19 @@ It does not execute experiment code, contact providers, or establish scientific 
 python3 tools/check_scope_drift.py --root .
 ```
 
-Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Other edits to protected scope files are listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases in scope documents that read like suppression instructions. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
+Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, preregistered text, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Every other added or edited file that Git does not ignore is listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases that read like suppression instructions. A `planned` report may record its first executed verdict as a review item, but its hypothesis and thresholds stay pinned. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
 
-If the working tree itself may have been modified, run the checker from a trusted git ref instead of from the working copy:
+Before handing the repository to another agent or model, record the full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
 
 ```sh
-git show <trusted-ref>:tools/check_scope_drift.py | python3 - --root . --baseline-ref <trusted-ref>
+SHA=<full commit SHA recorded before the handoff>
+git --no-replace-objects cat-file blob "$SHA:tools/check_scope_drift.py" > /tmp/check_scope_drift.py &&
+  python3 -I /tmp/check_scope_drift.py --root . --baseline-ref "$SHA" --strict
 ```
 
-After an intentional, reviewed scope change, regenerate the baseline with `python3 tools/check_scope_drift.py --root . --write-baseline`; it refuses while failures remain unless `--force` is passed. Hashes reflect Unix line endings, so run the check from a Unix-line-ending checkout.
+Use the SHA, not a tag or branch name, because names can be moved. Keep `&&` so that an unreadable commit is an error rather than an empty script that exits 0, and keep `-I` so that a file such as `json.py` in the repository cannot replace the standard library. Read the diff behind every review item. This is still a local check: an agent that controls the whole machine could replace Git or Python, so use a fresh clone elsewhere if that matters.
+
+After an intentional, reviewed scope change, regenerate the baseline with `python3 tools/check_scope_drift.py --root . --write-baseline`; it refuses while failures remain unless `--force` is passed, and `--force` prints what it overrides. Hashes reflect Unix line endings, so run the check from a Unix-line-ending checkout.
 
 ## Credentials and attribution
 

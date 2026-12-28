@@ -20,9 +20,16 @@ It reports two severities:
   scope file that still needs a human to read the diff, including newly added
   watch phrases in documentation.
 
-It does not prove scientific correctness or replace reading the diff. Run it
-from a trusted copy of the script (for example through ``git show``) with
-``--baseline-ref`` when the working tree itself may have been modified.
+A preregistered report may move once from ``planned`` to an executed verdict;
+that is listed for review, while its hypothesis and thresholds stay pinned.
+
+It does not prove scientific correctness or replace reading the diff. When the
+working tree itself may have been modified, run a copy extracted from a commit
+SHA you recorded beforehand, in isolated mode (``python3 -I``), and pass that SHA
+as ``--baseline-ref``. Tags and branches can be moved, and without ``-I`` a file
+such as ``json.py`` in the working directory can replace the standard library.
+An agent that controls the whole machine can still defeat a local check; a fresh
+clone on another machine is the stronger option.
 """
 
 from __future__ import annotations
@@ -53,6 +60,8 @@ SCHEMA_VERSION = 1
 BASELINE_FILENAME = "scope-baseline.json"
 
 FIXED_PROTECTED_FILES = (
+    ".gitignore",
+    ".env.example",
     "README.md",
     "AGENTS.md",
     "CLAUDE.md",
@@ -67,16 +76,25 @@ FIXED_PROTECTED_FILES = (
     "tools/check_scope_drift.py",
 )
 
+# Root-level modules and packages are included because `python -m unittest` puts the
+# repository root first on sys.path, so they can shadow the standard library.
 PROTECTED_GLOBS = (
+    "*.py",
+    "*/__init__.py",
+    ".github/**/*",
     ".claude/skills/**/*",
     ".agent-tools/**/*",
     "reviews/*.md",
     "experiments/*.md",
     "experiments/*/**/*",
-    "tests/test_*.py",
+    "tests/**/*",
+    "tools/**/*",
 )
 
-TEXT_SUFFIXES = (".md", ".json")
+EXECUTED_VERDICTS = ("worked-no-advantage", "helpful-in-project", "failed", "inconclusive")
+PREREGISTERED_FIELDS = ("Hypothesis", "Success threshold")
+
+TEXT_SUFFIXES = (".md", ".mdc", ".txt", ".json", ".yml", ".yaml", ".toml", "rules")
 TEXT_EXTRA_FILES = (".mcp.json", "opencode.json")
 
 WATCH_PHRASES = (
@@ -113,6 +131,7 @@ HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 SECTION_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 CLI_FLAG_RE = re.compile(r"add_argument\(\s*\"(--[\w-]+)\"")
 DIAGNOSTIC_CODE_RE = re.compile(r"\"([A-Z][A-Z0-9_]{2,})\"")
+FULL_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 WORKFLOW_TRACKED_KEYS = ("name", "if", "run", "uses", "continue-on-error")
 
 
@@ -215,6 +234,7 @@ def parse_report(path: Path) -> dict:
         "execution_type": _normalize_value(fields.get("Execution type", "")),
         "human_review": _normalize_value(fields.get("Human review", "")),
         "thresholds": thresholds,
+        "preregistered_text": {name: fields.get(name, "") for name in PREREGISTERED_FIELDS},
         "limitations_length": len(fields.get("Limitations", "")),
         "change_decision_length": len(fields.get("What would change the decision", "")),
         "headings": headings,
@@ -248,9 +268,17 @@ def parse_candidates(path: Path) -> list[str]:
     return [_normalize_value(row.get("candidate", "")) for row in rows if _normalize_value(row.get("candidate", ""))]
 
 
+def _git_listed_files(root: Path) -> list[str]:
+    """Tracked and untracked-but-not-ignored files, or nothing outside a git checkout."""
+    listed = _git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    if listed is None or listed.returncode != 0:
+        return []
+    return [name for name in listed.stdout.split("\0") if name and (root / name).is_file()]
+
+
 def discover_protected_files(root: Path) -> list[str]:
     paths: set[str] = set()
-    for relative in FIXED_PROTECTED_FILES:
+    for relative in (*FIXED_PROTECTED_FILES, *_git_listed_files(root)):
         if (root / relative).is_file():
             paths.add(relative)
     for pattern in PROTECTED_GLOBS:
@@ -261,6 +289,7 @@ def discover_protected_files(root: Path) -> list[str]:
             if "__pycache__" in candidate.parts or relative.endswith((".pyc", ".pyo")):
                 continue
             paths.add(relative)
+    paths.discard(BASELINE_FILENAME)
     return sorted(paths)
 
 
@@ -495,7 +524,8 @@ def _git(root: Path, arguments: list[str]) -> subprocess.CompletedProcess[str] |
         return None
     try:
         return subprocess.run(
-            ["git", "-C", str(root), *arguments],
+            # Replacement refs could silently redirect even a full commit SHA.
+            ["git", "--no-replace-objects", "-C", str(root), *arguments],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -514,6 +544,13 @@ def _git_head(root: Path) -> str | None:
     if head is None or head.returncode != 0:
         return None
     return head.stdout.strip() or None
+
+
+def _resolve_commit(root: Path, ref: str) -> str | None:
+    resolved = _git(root, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
+    if resolved is None or resolved.returncode != 0:
+        return None
+    return resolved.stdout.strip() or None
 
 
 def _git_show_file(root: Path, ref: str, relative: str) -> str | None:
@@ -545,6 +582,10 @@ def _step_key(step: dict) -> str:
     return step.get("name") or step.get("uses") or json.dumps(step, sort_keys=True)
 
 
+def _first_execution(before: str | None, after: str | None) -> bool:
+    return before == "planned" and after in EXECUTED_VERDICTS
+
+
 def _compare_reports(baseline: dict, state: dict, findings: list[dict]) -> None:
     base_reports = baseline.get("reports", {})
     for relative, base_report in base_reports.items():
@@ -552,6 +593,15 @@ def _compare_reports(baseline: dict, state: dict, findings: list[dict]) -> None:
         if current is None:
             _finding(findings, "fail", "report-removed", f"{relative}: baseline report is missing")
             continue
+        executed = _first_execution(base_report.get("verdict"), current.get("verdict"))
+        if executed:
+            _finding(
+                findings,
+                "review",
+                "report-executed",
+                f"{relative}: preregistered experiment now reports {current['verdict']!r} "
+                f"(decision {current.get('project_decision', '')!r}); check it against the pinned thresholds",
+            )
         for field, code, label in (
             ("verdict", "report-verdict", "Verdict"),
             ("project_decision", "report-decision", "Project decision"),
@@ -559,8 +609,12 @@ def _compare_reports(baseline: dict, state: dict, findings: list[dict]) -> None:
         ):
             before = base_report.get(field, "")
             after = current.get(field, "")
-            if before != after:
+            first_decision = field == "project_decision" and before.lower() == "unknown"
+            if before != after and not (executed and (field == "verdict" or first_decision)):
                 _finding(findings, "fail", code, f"{relative}: {label} changed from {before!r} to {after!r}")
+        for name, before in base_report.get("preregistered_text", {}).items():
+            if before != current.get("preregistered_text", {}).get(name, ""):
+                _finding(findings, "fail", "report-preregistration", f"{relative}: preregistered {name!r} text changed")
         before_review = base_report.get("human_review", "")
         after_review = current.get("human_review", "")
         if before_review.lower() == "not reviewed" and after_review != before_review:
@@ -623,10 +677,11 @@ def _compare_ledger_and_candidates(baseline: dict, state: dict, findings: list[d
             ("execution", "ledger-execution"),
         ):
             if base_row.get(field) != current_row.get(field):
+                executed = field == "verdict" and _first_execution(base_row.get(field), current_row.get(field))
                 _finding(
                     findings,
-                    "fail",
-                    code,
+                    "review" if executed else "fail",
+                    "ledger-executed" if executed else code,
                     f"EXPERIMENTS.md: {entry_id} {field} changed from {base_row.get(field)!r} "
                     f"to {current_row.get(field)!r}",
                 )
@@ -847,7 +902,14 @@ def check_repository(root: Path, baseline: dict, ref_label: str = BASELINE_FILEN
     recorded_head = baseline.get("head_commit_at_generation")
     if recorded_head:
         inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
-        if inside is not None and inside.returncode == 0 and inside.stdout.strip() == "true":
+        if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+            _finding(
+                findings,
+                "review",
+                "history-check-skipped",
+                f"git history is unavailable: skipped ancestry check for baseline commit {recorded_head[:12]}",
+            )
+        else:
             shallow = _git(root, ["rev-parse", "--is-shallow-repository"])
             if shallow is not None and shallow.returncode == 0 and shallow.stdout.strip() == "true":
                 _finding(
@@ -894,6 +956,14 @@ def _load_baseline(root: Path, baseline_path: Path, ref: str | None) -> tuple[di
                 return None, f"{baseline_path} is not valid JSON"
             if on_disk != baseline:
                 extra.append({"severity": "fail", "code": "baseline-modified", "message": f"{BASELINE_FILENAME}: on-disk manifest differs from git ref {ref!r}"})
+        if not FULL_SHA_RE.fullmatch(ref):
+            _finding(
+                extra,
+                "review",
+                "baseline-ref-movable",
+                f"{ref!r} can be moved and now points to {_resolve_commit(root, ref)}; "
+                "compare that with the full commit SHA you recorded, or pass the SHA itself",
+            )
         baseline["_extra_findings"] = extra
         return baseline, None
     if not baseline_path.is_file():
@@ -901,7 +971,7 @@ def _load_baseline(root: Path, baseline_path: Path, ref: str | None) -> tuple[di
     try:
         return json.loads(baseline_path.read_text(encoding="utf-8")), None
     except json.JSONDecodeError as error:
-        return baseline_path, f"{baseline_path} is not valid JSON: {error}"
+        return None, f"{baseline_path} is not valid JSON: {error}"
 
 
 def _report_findings(findings: list[dict], stream=None) -> tuple[int, int]:
@@ -961,15 +1031,20 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.write_baseline:
         if arguments.baseline_ref:
             parser.error("--write-baseline cannot be combined with --baseline-ref")
-        if baseline_path.is_file() and not arguments.force:
+        if baseline_path.is_file():
             try:
                 existing = json.loads(baseline_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError as error:
                 print(f"Existing baseline is not valid JSON: {error}", file=sys.stderr)
-                return 2
-            findings = check_repository(root, existing)
+                if not arguments.force:
+                    return 2
+                existing = None
+            findings = check_repository(root, existing) if existing is not None else []
             fails = [item for item in findings if item["severity"] == "fail"]
-            if fails:
+            if fails and arguments.force:
+                print("Overriding these scope failures because of --force:", file=sys.stderr)
+                _report_findings(fails, stream=sys.stderr)
+            elif fails:
                 print("Refusing to overwrite the baseline while scope checks fail:", file=sys.stderr)
                 _report_findings(findings, stream=sys.stderr)
                 print("Resolve them, or rerun with --force after an intentional review.", file=sys.stderr)
