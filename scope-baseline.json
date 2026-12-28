@@ -11,10 +11,11 @@
     "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
     "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
     "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
-    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
+    "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
+    "experiments/EXP-003/instances.json": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05"
   },
   "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "532260a200f88def19cabd0fe40f0371fdc2a5b2",
+  "head_commit_at_generation": "520e6ebd247072c0cb13e46a77721c459a3e683e",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -46,7 +47,7 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "d851c16c08d181b8af6dcac04167d8789c9bc89f970a3d6e0c856914b8464e49",
+    ".github/workflows/validate.yml": "bbbfc19e1a23b2bc84f1e0b6fc2bd488febdda54bb3994dd4761dc0bbdabfbcb",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
@@ -75,7 +76,14 @@
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
     "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
-    "experiments/EXP-003.md": "7854065c0ba57d53f53857a7ffae454d0ad396d58e354772fbb3698135635643",
+    "experiments/EXP-003.md": "397ca8aa996904dd975f92e3cf25220180554043eba23d46db3d7c867f2cac0e",
+    "experiments/EXP-003/exp003_circuit.py": "1f03ac2034c519cdaf04b27e225f58a6a3c6b8b488f8f576ed6c500e9d6d9710",
+    "experiments/EXP-003/exp003_noise.py": "c16aa8cf974cba7e8a1baf7061fc85769f89cab05621a4368a1cb18214e353ff",
+    "experiments/EXP-003/exp003_search.py": "b069273e14c850173191dde53cbdcebe1d581bd252b4e77686249411751804e7",
+    "experiments/EXP-003/instances.json": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05",
+    "experiments/EXP-003/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
+    "experiments/EXP-003/run_exp003.py": "6b50b55ffbd7c0af1527fb3d1b04af14869f4868e7fb03a535336bf420ac3912",
+    "experiments/EXP-003/test_exp003.py": "00124d54d8de5156e8429fbe44ad85ef153db9d9c29e73d7f5c2a79e4625ba85",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
@@ -163,7 +171,8 @@
       "change_decision_length": 7,
       "claimed_hashes": [
         "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
-        "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
+        "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
+        "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05"
       ],
       "execution_type": "noisy simulator",
       "headings": [
@@ -171,6 +180,7 @@
         "Project question and hypothesis",
         "Method and execution",
         "Preregistered analysis rules",
+        "Pre-execution notes",
         "Baseline and measurements",
         "Results",
         "Decision"
@@ -182,7 +192,7 @@
         "Success threshold": "One frozen `(protocol, depth)` configuration meets all primary conditions simultaneously: (1) under stricter accounting (each depth-p shot counts as `p + 1` evaluations; classical search counts distinct scored assignments without repeats), the median QAOA-to-classical candidate ratio for a 99% chance of an optimum is `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` using only angles extrapolated from `EXP-002` `tuning.json`; and (2) under full-qubit noisy circuit simulation at `n = 3` (10 qubits) and `n = 4` (17 qubits) with two-qubit depolarizing error `p_2q = 1e-4`, single-qubit error `p_1q = 1e-5`, and readout error `p_ro = 1e-3`, raw shot feasibility remains `>= 50%` and the noisy stricter-accounting ratio stays `<= 0.50` (including the state-preparation error budget)."
       },
       "project_decision": "unknown",
-      "sha256": "7854065c0ba57d53f53857a7ffae454d0ad396d58e354772fbb3698135635643",
+      "sha256": "397ca8aa996904dd975f92e3cf25220180554043eba23d46db3d7c867f2cac0e",
       "thresholds": [
         "Median QAOA (`(p + 1) * shots_99`) / classical distinct-evaluated candidates `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` (Part A) and at `p_2q = 1e-4` on `n = 3, 4` (Part B)",
         "`>= 50%` of raw shots remain valid bijective assignments at `p_2q = 1e-4`, `p_1q = 1e-5`, `p_ro = 1e-3` at `n = 3` and `n = 4`, including state-preparation noise",
@@ -398,6 +408,175 @@
         "tune_classical",
         "write_new"
       ]
+    },
+    "experiments/EXP-003/exp003_circuit.py": {
+      "cli_flags": [],
+      "constants": {},
+      "functions": [
+        "bit_table",
+        "cost_block",
+        "exchange_rotation",
+        "fredkin",
+        "gate_counts",
+        "join",
+        "preparation_blocks",
+        "preparation_cx",
+        "qaoa_blocks",
+        "toffoli"
+      ]
+    },
+    "experiments/EXP-003/exp003_noise.py": {
+      "cli_flags": [],
+      "constants": {
+        "FUSED_QUBITS": 3,
+        "MAX_QUBITS": 17,
+        "ONE_QUBIT_FRACTION": 0.1,
+        "PRUNE": 1e-12
+      },
+      "functions": [
+        "_contract",
+        "_mix",
+        "apply_gate",
+        "apply_pauli",
+        "apply_shortcut",
+        "evolve",
+        "exact_distribution",
+        "flip_readout",
+        "fused_groups",
+        "fused_transfer",
+        "gate_qubits",
+        "gate_unitary",
+        "noisy_transfer",
+        "one_qubit_matrix"
+      ]
+    },
+    "experiments/EXP-003/exp003_search.py": {
+      "cli_flags": [],
+      "constants": {
+        "SEARCHES": 2000
+      },
+      "functions": [
+        "budget_99",
+        "local_search_scored",
+        "random_starts",
+        "tabu_scored",
+        "tenures"
+      ]
+    },
+    "experiments/EXP-003/run_exp003.py": {
+      "cli_flags": [
+        "--out",
+        "--part-a",
+        "--part-b",
+        "--tuning",
+        "--workers"
+      ],
+      "constants": {
+        "CX_ERRORS": [
+          0.0,
+          0.0001,
+          0.0003,
+          0.0008,
+          0.002
+        ],
+        "DEPTHS": [
+          2,
+          3
+        ],
+        "EVALUATION_SEED": 20261230,
+        "INSTANCES_SHA256": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05",
+        "METHODS": [
+          "local_search",
+          "tabu"
+        ],
+        "PART_A_PER_SIZE": 20,
+        "PART_A_SIZES": [
+          9,
+          10
+        ],
+        "PART_B_NEW_INSTANCES": 10,
+        "PART_B_SIZES": [
+          3,
+          4
+        ],
+        "PRIMARY_CX_ERROR": 0.0001,
+        "PRIMARY_READOUT_ERROR": 0.001,
+        "PROTOCOLS": [
+          "frozen-n8",
+          "linear-extrap"
+        ],
+        "READOUT_ERRORS": [
+          0.0,
+          0.001
+        ],
+        "SOURCE_FILES": [
+          "exp003_circuit.py",
+          "exp003_noise.py",
+          "exp003_search.py",
+          "run_exp003.py"
+        ],
+        "TABU_PATIENCE": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "TABU_RULES": [
+          "best",
+          "first"
+        ],
+        "TABU_TENURES": [
+          0.5,
+          1.0,
+          2.0
+        ],
+        "TRAJECTORIES": 2048,
+        "UPSTREAM_FILES": [
+          "exp002_problem.py",
+          "exp002_ansatz.py",
+          "run_exp002.py"
+        ],
+        "UPSTREAM_TUNING_SHA256": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d"
+      },
+      "functions": [
+        "classical_settings",
+        "classical_summary",
+        "count_searches",
+        "cross_check",
+        "decide",
+        "evaluation_budgets",
+        "exact_solutions",
+        "finish",
+        "frozen_angles",
+        "frozen_instances_bytes",
+        "load_evaluation",
+        "load_tuning",
+        "loss_exponent",
+        "main",
+        "new_record",
+        "noisy_cells",
+        "part_a",
+        "part_b",
+        "pick",
+        "print_score",
+        "project_noise",
+        "provenance",
+        "ratios",
+        "read_checked",
+        "rounded",
+        "run_extrapolated",
+        "run_jobs",
+        "score",
+        "secondary",
+        "summarize",
+        "summarize_noise",
+        "tabu_grid",
+        "tune",
+        "tuning_budgets",
+        "warm_up",
+        "with_cpu_time",
+        "within"
+      ]
     }
   },
   "tests": {
@@ -447,6 +626,36 @@
         "test_recorded_runs_follow_the_selection_rule",
         "test_recorded_assignments_and_optima_are_correct",
         "test_recorded_angles_reproduce_the_recorded_probabilities"
+      ],
+      "skip_markers": 0
+    },
+    "experiments/EXP-003/test_exp003.py": {
+      "assertions": 69,
+      "methods": [
+        "test_gate_level_circuit_equals_the_exp002_simulator",
+        "test_cx_counts_extend_the_exp002_count_by_the_state_preparation",
+        "test_state_preparation_reaches_every_assignment_equally",
+        "test_every_shortcut_equals_its_gates_on_any_state",
+        "test_density_matrix_engine_equals_explicit_error_sums",
+        "test_errors_act_right_after_their_gate",
+        "test_trajectories_agree_with_the_density_matrix",
+        "test_readout_error_flips_each_bit_independently",
+        "test_noisy_cells_are_reproducible_and_exact_without_noise",
+        "test_local_search_counts_like_the_exp002_no_repeat_search",
+        "test_tabu_escapes_a_local_minimum_by_a_worsening_move",
+        "test_tabu_matches_a_plain_reimplementation",
+        "test_tenure_schedule_and_budget",
+        "test_frozen_data_regenerates_from_the_declared_seed",
+        "test_angles_come_from_the_exp002_tuning_record_alone",
+        "test_tabu_tuning_cannot_read_evaluation_instances",
+        "test_target_sizes_reuse_settings_tuned_at_the_nearest_size",
+        "test_a_tuning_record_with_other_angles_is_rejected",
+        "test_every_shot_counts_as_depth_plus_one_candidates",
+        "test_decision_needs_one_configuration_to_meet_every_condition",
+        "test_three_robots_leave_no_room_for_the_part_b_ratio",
+        "test_partial_or_mismatched_receipts_cannot_be_scored",
+        "test_all_stages_run_end_to_end_on_throwaway_data",
+        "test_cli_never_overwrites_output"
       ],
       "skip_markers": 0
     },
@@ -720,6 +929,16 @@
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
         "name": "Verify EXP-002 circuits, solvers, scoring and data",
         "run": "python experiments/EXP-002/test_exp002.py -v"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Install EXP-003 reproduction dependencies",
+        "run": "python -m pip install --only-binary=:all: -r experiments/EXP-003/requirements.txt"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Verify EXP-003 circuits, noise engines, searches and data",
+        "run": "python experiments/EXP-003/test_exp003.py -v"
       }
     ]
   }

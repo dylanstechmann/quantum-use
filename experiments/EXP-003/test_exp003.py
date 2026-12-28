@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Tests for EXP-003: gate-level circuits, noise engines, classical searches, frozen inputs, and scoring."""
+
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import math
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+EXP_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(EXP_DIR))
+
+import run_exp003 as run  # noqa: E402  (sets the BLAS thread count before NumPy loads)
+
+import numpy as np  # noqa: E402
+
+import exp003_circuit as circuit  # noqa: E402
+import exp003_noise as noise  # noqa: E402
+import exp003_search as search  # noqa: E402
+import robustness  # noqa: E402
+from exp002_ansatz import Ansatz, two_qubit_gates  # noqa: E402
+
+problem = run.problem
+ANGLES = np.array([0.7, 1.3, 1.1, 0.4])  # two cost angles, then two mixer angles
+
+
+def small_instance(n: int, seed: int = 5) -> problem.Instance:
+    row = problem.generate_rows(seed, (n,), 1, "test")[0]
+    return problem.make_instance(row["id"], n, row["linear"], row["pair_weights"])
+
+
+def assignment_indices(n: int) -> list[int]:
+    """Basis-state index of every valid assignment, in the order of permutation_states."""
+    return [sum(1 << (robot * n + task) for robot, task in enumerate(tasks)) for tasks in problem.permutation_states(n)]
+
+
+def all_zero_state() -> noise.State:
+    return np.zeros(1, dtype=np.int64), np.ones(1, dtype=complex)
+
+
+def to_dense(state: noise.State, qubits: int) -> np.ndarray:
+    dense = np.zeros(1 << qubits, dtype=complex)
+    dense[state[0]] = state[1]
+    return dense
+
+
+# --- Reference simulator: plain matrices on the full state, sharing no code with the engines under test
+
+
+def dense_gate(state: np.ndarray, gate: circuit.Gate) -> np.ndarray:
+    """Apply one gate to a full state vector, or to every column of a matrix."""
+    index = np.arange(len(state))
+    if gate[0] == "cx":
+        return state[np.where((index >> gate[1]) & 1, index ^ (1 << gate[2]), index)]
+    zero = ((index >> gate[1]) & 1 == 0).reshape((-1,) + (1,) * (state.ndim - 1))
+    other = state[index ^ (1 << gate[1])]
+    if gate[0] == "x":
+        return other
+    if gate[0] == "h":
+        return (np.where(zero, state, -state) + other) / math.sqrt(2)
+    if gate[0] == "p":
+        return np.where(zero, state, np.exp(1j * gate[2]) * state)
+    if gate[0] == "ry":
+        cosine, sine = math.cos(gate[2] / 2), math.sin(gate[2] / 2)
+        return cosine * state + np.where(zero, -sine, sine) * other
+    raise ValueError(gate)
+
+
+def dense_pauli(state: np.ndarray, qubits: tuple[int, ...], letters: str) -> np.ndarray:
+    for qubit, letter in zip(qubits, letters, strict=True):
+        if letter in "YZ":
+            state = dense_gate(state, ("p", qubit, math.pi))
+        if letter in "XY":
+            state = dense_gate(state, ("x", qubit))
+    return state
+
+
+def dense_run(state: np.ndarray, gates, errors: dict[int, str] | None = None) -> np.ndarray:
+    for number, gate in enumerate(gates):
+        state = dense_gate(state, gate)
+        if errors and number in errors:
+            state = dense_pauli(state, gate[1:3] if gate[0] == "cx" else gate[1:2], errors[number])
+    return state
+
+
+def all_gates(blocks) -> list[circuit.Gate]:
+    return [gate for block in blocks for gate in block.gates]
+
+
+class CircuitTests(unittest.TestCase):
+    def test_gate_level_circuit_equals_the_exp002_simulator(self):
+        n, instance = 3, small_instance(3)
+        compact, places = Ansatz(instance, "swap"), assignment_indices(n)
+        for prepare in (False, True):
+            state = np.zeros(1 << (n * n + 1), dtype=complex)
+            state[0 if prepare else places] = 1.0 if prepare else 1 / math.sqrt(6)
+            blocks = circuit.qaoa_blocks(instance, ANGLES, prepare)
+            probabilities = np.abs(dense_run(state, all_gates(blocks))) ** 2
+            np.testing.assert_allclose(probabilities[places], compact.probabilities(ANGLES), atol=1e-12)
+            self.assertAlmostEqual(float(probabilities[places].sum()), 1.0, places=12)  # no leakage, clean ancilla
+
+    def test_cx_counts_extend_the_exp002_count_by_the_state_preparation(self):
+        for n in run.PART_B_SIZES:
+            instance = small_instance(n)
+            for depth in run.DEPTHS:
+                layers = two_qubit_gates(instance, "swap", depth)
+                for prepare in (False, True):
+                    blocks = circuit.qaoa_blocks(instance, np.ones(2 * depth), prepare)
+                    self.assertEqual(circuit.gate_counts(blocks)[0], layers + prepare * circuit.preparation_cx(n))
+        self.assertEqual([circuit.preparation_cx(n) for n in run.PART_B_SIZES], [49, 130])
+
+    def test_state_preparation_reaches_every_assignment_equally(self):
+        for n in run.PART_B_SIZES:
+            blocks = circuit.preparation_blocks(n)
+            keys, amplitudes = noise.evolve(all_zero_state(), blocks)
+            self.assertEqual(sorted(keys.tolist()), sorted(assignment_indices(n)))
+            np.testing.assert_allclose(amplitudes, 1 / math.sqrt(math.factorial(n)), atol=1e-12)
+            self.assertEqual(circuit.gate_counts(blocks)[0], circuit.preparation_cx(n))
+        reference = dense_run(to_dense(all_zero_state(), 10), all_gates(circuit.preparation_blocks(3)))
+        np.testing.assert_allclose(reference[assignment_indices(3)], 1 / math.sqrt(6), atol=1e-12)
+
+    def test_every_shortcut_equals_its_gates_on_any_state(self):
+        """Errors leave the valid subspace, so the shortcuts must hold for arbitrary states."""
+        rng, qubits = np.random.default_rng(1), 10
+        full = rng.normal(size=(1 << qubits, 2)) @ np.array([1, 1j])
+        few = rng.choice(1 << qubits, size=60, replace=False)
+        blocks = circuit.qaoa_blocks(small_instance(3), ANGLES, True)
+        shortcuts = [block for block in blocks if block.shortcut]
+        self.assertEqual({block.shortcut[0] for block in shortcuts}, {"exchange", "phase", "rotate"})
+        for block in shortcuts:
+            for state in ((np.arange(1 << qubits), full), (few, full[few])):
+                expected = dense_run(to_dense(state, qubits), block.gates)
+                np.testing.assert_allclose(to_dense(noise.apply_shortcut(state, block.shortcut), qubits), expected, atol=1e-12)
+                np.testing.assert_allclose(to_dense(noise.evolve(state, [block]), qubits), expected, atol=1e-12)
+            if block.parts:
+                self.assertEqual(tuple(all_gates(block.parts)), block.gates)
+
+
+class NoiseTests(unittest.TestCase):
+    def test_density_matrix_engine_equals_explicit_error_sums(self):
+        gates = [("h", 0), ("cx", 0, 1), ("ry", 2, 0.7), ("cx", 1, 2), ("p", 2, 0.9), ("x", 3), ("cx", 2, 3), ("h", 1)]
+        gates += [("cx", 3, 0), ("ry", 1, -1.1), ("cx", 0, 2), ("p", 0, -0.4), ("h", 0), ("cx", 1, 3), ("h", 2)]
+        error, clean_gates = 0.06, 4
+        density = np.zeros((16, 16), dtype=complex)
+        density[0, 0] = 1.0
+
+        def conjugate(matrix, apply):
+            return apply(apply(matrix).conj().T).conj().T
+
+        for number, gate in enumerate(gates):
+            density = conjugate(density, lambda m: dense_gate(m, gate))
+            qubits = gate[1:3] if gate[0] == "cx" else gate[1:2]
+            letters = ["".join(word) for word in itertools.product("IXYZ", repeat=len(qubits))][1:]
+            rate = 0.0 if number < clean_gates else error if gate[0] == "cx" else error / 10
+            spread = sum(conjugate(density, lambda m: dense_pauli(m, qubits, word)) for word in letters)
+            density = (1 - rate) * density + rate / len(letters) * spread
+        expected = np.diag(density).real.reshape(2, 8).sum(axis=0)  # the highest qubit is not measured
+        stages = [([circuit.Block(tuple(gates[:clean_gates]))], 0.0), ([circuit.Block(tuple(gates[clean_gates:]))], error)]
+        np.testing.assert_allclose(noise.exact_distribution(4, stages), expected, atol=1e-12)
+        self.assertAlmostEqual(float(expected.sum()), 1.0)
+
+    def test_errors_act_right_after_their_gate(self):
+        """Saved states, shortcuts and block parts must not change what a given error pattern does."""
+        blocks = circuit.qaoa_blocks(small_instance(3), ANGLES, True)
+        gates, rng = all_gates(blocks), np.random.default_rng(2)
+        letters = {1: "IXYZ", 2: ["".join(word) for word in itertools.product("IXYZ", repeat=2)]}
+        simulator = noise.Trajectories(blocks, all_zero_state(), np.ones((1, 512)))
+        for count in (1, 1, 1, 1, 2, 2, 3, 5):
+            numbers = sorted(rng.choice(len(gates), size=count, replace=False).tolist())
+            codes = {k: int(rng.integers(1, 16 if gates[k][0] == "cx" else 4)) for k in numbers}
+            words = {k: letters[2 if gates[k][0] == "cx" else 1][code] for k, code in codes.items()}
+            expected = dense_run(to_dense(all_zero_state(), 10), gates, words)
+            first = noise.bisect_right(simulator.begins, numbers[0]) - 1
+            state = noise.evolve(simulator.saved[first], blocks[first:], simulator.begins[first], codes)
+            np.testing.assert_allclose(np.abs(to_dense(state, 10)) ** 2, np.abs(expected) ** 2, atol=1e-10)
+            self.assertAlmostEqual(abs(np.vdot(expected, to_dense(state, 10))), 1.0, places=9)  # equal up to a phase
+
+    def test_trajectories_agree_with_the_density_matrix(self):
+        instance, error = small_instance(3), 2e-3
+        blocks = circuit.qaoa_blocks(instance, ANGLES, True)
+        exact = noise.exact_distribution(10, [(blocks, error)])
+        valid, single = np.zeros(512), np.zeros(512)
+        valid[assignment_indices(3)], single[assignment_indices(3)[2]] = 1.0, 1.0
+        weights = np.array([valid, single, noise.flip_readout(valid, 0.01), np.ones(512)])
+        simulator = noise.Trajectories(blocks, all_zero_state(), weights)
+        mean, spread, distribution = simulator.run(error, 2000, np.random.default_rng(3))
+        self.assertLess(float(np.abs((mean - weights @ exact)[:3] / spread[:3]).max()), 4.0)
+        np.testing.assert_allclose(weights @ distribution, mean, atol=1e-10)
+        self.assertAlmostEqual(float(mean[3]), 1.0, places=9)  # probability is conserved
+        self.assertLess(float(mean[0]), 0.95)  # noise does leave the valid subspace
+
+    def test_readout_error_flips_each_bit_independently(self):
+        values, channel = np.random.default_rng(4).random(8), np.array([[0.9, 0.1], [0.1, 0.9]])
+        expected = np.kron(np.kron(channel, channel), channel) @ values
+        np.testing.assert_allclose(noise.flip_readout(values, 0.1), expected)
+        np.testing.assert_array_equal(noise.flip_readout(values, 0.0), values)
+
+    def test_noisy_cells_are_reproducible_and_exact_without_noise(self):
+        def without_times(cell):
+            return {**cell, "cells": [{k: v for k, v in row.items() if k != "time_s"} for row in cell["cells"]]}
+
+        with mock.patch.multiple(run, CX_ERRORS=(0.0, 1e-4), TRAJECTORIES=16):
+            for n in run.PART_B_SIZES:
+                job = (n, 0, 1, "test", ANGLES.tolist())
+                cell = run.noisy_cells(job)
+                self.assertEqual(without_times(cell), without_times(run.noisy_cells(job)))
+                compact = Ansatz(run.load_evaluation((n,))[n][0], "swap")
+                success = float(compact.probabilities(ANGLES)[compact.optimal].sum())
+                for row in (cell["cells"][0], cell["cells"][2]):  # no gate error, without and with preparation
+                    self.assertAlmostEqual(row["p_optimum"][0], success, places=8)
+                    self.assertAlmostEqual(row["p_feasible"][0], 1.0, places=8)
+                    # One misread bit always breaks an assignment; only four or more can turn it into another.
+                    self.assertAlmostEqual(row["p_feasible"][1], (1 - run.READOUT_ERRORS[1]) ** (n * n), places=8)
+
+
+class SearchTests(unittest.TestCase):
+    def test_local_search_counts_like_the_exp002_no_repeat_search(self):
+        for n, rule in itertools.product((4, 5), ("best", "first")):
+            values = problem.assignment_costs(small_instance(n), problem.permutation_states(n)).tolist()
+            neighbours, lists = search.Neighbours(n), problem.swap_table(n).T.tolist()
+            for seed in range(60):
+                ours, theirs = (search.random_starts(np.random.default_rng(seed), len(values)) for _ in range(2))
+                count = search.local_search_scored(values, min(values), neighbours, ours, rule)
+                self.assertEqual(count, robustness.distinct_scored(values, lists, theirs, rule))
+
+    def test_tabu_escapes_a_local_minimum_by_a_worsening_move(self):
+        # Assignments 0 to 5 are 012, 021, 102, 120, 201, 210; every exchange links {0, 3, 4} to {1, 2, 5}.
+        values, neighbours = [5, 7, 9, 6, 1, 8], search.Neighbours(3)
+        setting = {"tenure": 1.0, "patience": 1, "rule": "best"}
+        # From 0 it scores 1, 5 and 2, moves to 1 although that is worse, then scores 3 and finds 4.
+        self.assertEqual(search.tabu_scored(values, 1, neighbours, [0], setting), 6)
+        with self.assertRaises(ValueError):  # descent stops at 0 and would need another start
+            search.local_search_scored(values, 1, neighbours, [0], "best")
+        self.assertEqual(search.tabu_scored(values, 1, neighbours, [4], setting), 1)
+
+    def test_tabu_matches_a_plain_reimplementation(self):
+        def plain(cost, best_cost, n, starts, setting):
+            """The documented rules on task tuples, with a list of (expiry step, robot, task) entries."""
+            order = list(itertools.chain.from_iterable(problem.round_robin(n)))
+            low, high = (max(1, round(share * setting["tenure"] * n)) for share in (0.9, 1.1))
+            scored = set()
+            for tasks in starts:
+                if tasks in scored:
+                    continue
+                scored.add(tasks)
+                if cost[tasks] == best_cost:
+                    return len(scored)
+                record, stale, step, barred = cost[tasks], 0, 0, []
+                while stale < setting["patience"] * n:
+                    step += 1
+                    allowed = []
+                    for i, j in order:
+                        swapped = list(tasks)
+                        swapped[i], swapped[j] = tasks[j], tasks[i]
+                        swapped = tuple(swapped)
+                        scored.add(swapped)
+                        if cost[swapped] == best_cost:
+                            return len(scored)
+                        returning = [
+                            any(entry[0] >= step and entry[1:] == pair for entry in barred)
+                            for pair in ((i, tasks[j]), (j, tasks[i]))
+                        ]
+                        if all(returning) and cost[swapped] >= record:
+                            continue
+                        allowed.append((swapped, i, j))
+                        if setting["rule"] == "first" and cost[swapped] < cost[tasks]:
+                            allowed = allowed[-1:]
+                            break
+                    if not allowed:
+                        break
+                    following, i, j = min(allowed, key=lambda move: cost[move[0]])
+                    expiry = step + low + step % (high - low + 1)
+                    barred += [(expiry, i, tasks[i]), (expiry, j, tasks[j])]
+                    tasks, stale = following, stale + 1
+                    if cost[tasks] < record:
+                        record, stale = cost[tasks], 0
+            raise AssertionError("starts used up")
+
+        compared = 0
+        for n, seed in itertools.product((4, 5), range(3)):
+            values = problem.assignment_costs(small_instance(n, seed), problem.permutation_states(n)).tolist()
+            states = [tuple(tasks) for tasks in problem.permutation_states(n).tolist()]
+            cost, neighbours = dict(zip(states, values)), search.Neighbours(n)
+            for setting, number in itertools.product(run.tabu_grid(), range(4)):
+                ours, theirs = (search.random_starts(np.random.default_rng(number), len(values)) for _ in range(2))
+                expected = plain(cost, min(values), n, (states[start] for start in theirs), setting)
+                self.assertEqual(search.tabu_scored(values, min(values), neighbours, ours, setting), expected)
+                compared += 1
+        self.assertEqual(compared, 6 * 24 * 4)
+
+    def test_tenure_schedule_and_budget(self):
+        self.assertEqual(search.tenures(10, 1.0), (9, 10, 11))
+        self.assertEqual(search.tenures(3, 0.5), (1, 2))
+        self.assertEqual(search.budget_99([1] * 1980 + [9] * 20), 1)
+        self.assertEqual(search.budget_99([1] * 1979 + [9] * 21), 9)
+
+
+class ProtocolTests(unittest.TestCase):
+    def forbid(self, target, name):
+        patcher = mock.patch.object(target, name, side_effect=AssertionError(f"{name} must not be read here"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_frozen_data_regenerates_from_the_declared_seed(self):
+        raw = run.INSTANCES_PATH.read_bytes()
+        self.assertEqual(raw, run.frozen_instances_bytes())
+        self.assertEqual(problem.sha256_bytes(raw), run.INSTANCES_SHA256)
+        self.assertNotIn(run.EVALUATION_SEED, (problem.EVALUATION_SEED, problem.TUNING_SEED))
+        suites = run.load_evaluation((*run.PART_B_SIZES, *run.PART_A_SIZES))
+        self.assertEqual({n: len(rows) for n, rows in suites.items()}, {3: 10, 4: 20, 9: 20, 10: 20})
+        self.assertEqual({row.instance_id.split("-")[0] for row in suites[4]}, {"exp001"})
+
+    def test_angles_come_from_the_exp002_tuning_record_alone(self):
+        for name in ("load_evaluation", "load_tuning", "make_instance"):
+            self.forbid(problem, name)
+        self.forbid(run, "load_evaluation")
+        angles = run.frozen_angles()
+        self.assertEqual(list(angles), ["frozen-n8/p2", "linear-extrap/p2", "frozen-n8/p3", "linear-extrap/p3"])
+        tuned = json.loads(run.base.TUNING_PATH.read_bytes())["angles"]["swap"]
+        for name, by_size in angles.items():
+            protocol, depth = name.split("/p")
+            trained = np.array([tuned[str(n)]["params"][depth] for n in problem.SIZES])
+            for n, values in by_size.items():
+                line = [np.polyval(np.polyfit(problem.SIZES, column, 1), int(n)) for column in trained.T]
+                np.testing.assert_allclose(values, trained[-1] if protocol == "frozen-n8" else line, atol=1e-9)
+
+    def test_tabu_tuning_cannot_read_evaluation_instances(self):
+        self.forbid(problem, "load_evaluation")
+        self.forbid(run, "load_evaluation")
+        with mock.patch.object(search, "SEARCHES", 20):
+            budgets = run.tuning_budgets((4, 0))
+        self.assertEqual(len(budgets), 1 + len(run.tabu_grid()))  # local search, then every tabu setting
+        self.assertTrue(all(1 <= budget <= 24 for budget in budgets))
+
+    def test_target_sizes_reuse_settings_tuned_at_the_nearest_size(self):
+        tuned = json.loads(run.base.TUNING_PATH.read_bytes())["classical"]
+        for n, source in ((3, "4"), (4, "4"), (9, "8"), (10, "8")):
+            settings = run.classical_settings(n)
+            self.assertEqual(settings["cpsat"], tuned["cpsat"][source]["config"])
+            self.assertEqual(settings["highs"], tuned["highs"][source]["config"])
+            self.assertEqual(settings["rule"], tuned["local_search"][source]["rule"])
+
+    def test_a_tuning_record_with_other_angles_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "tuning.json"
+            angles = run.frozen_angles()
+            path.write_text(json.dumps({"angles": angles}), encoding="utf-8")
+            self.assertEqual(run.load_tuning(path)[0]["angles"], angles)
+            angles["frozen-n8/p2"]["9"][0] += 1e-6
+            path.write_text(json.dumps({"angles": angles}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run.load_tuning(path)
+
+
+class ScoringTests(unittest.TestCase):
+    def test_every_shot_counts_as_depth_plus_one_candidates(self):
+        rows = [
+            {"search": {"local_search": {"candidates_to_99": local}, "tabu": {"candidates_to_99": tabu}}}
+            for local, tabu in ((40, 20), (100, 50), (10, 400))
+        ]
+        success = [0.5, 0.1, 0.995]
+        shots = [math.log(0.01) / math.log(0.5), math.log(0.01) / math.log(0.9), 1.0]
+        ratio = run.ratios(success, 3, rows)
+        self.assertAlmostEqual(ratio["local_search"]["median"], sorted([4 * shots[0] / 40, 4 * shots[1] / 100, 0.4])[1])
+        self.assertAlmostEqual(ratio["tabu"]["median"], sorted([4 * shots[0] / 20, 4 * shots[1] / 50, 0.01])[1])
+        self.assertEqual(ratio["tabu"]["instances_within"], 1)
+
+    def test_decision_needs_one_configuration_to_meet_every_condition(self):
+        names = ("part_a_local_search", "part_a_tabu", "part_b_feasible", "part_b_ratio")
+        almost = {f"c{k}": {"conditions": {name: name != missing for name in names}} for k, missing in enumerate(names)}
+        self.assertEqual(run.decide({"quantum": almost}), "defer")
+        whole = {"whole": {"conditions": dict.fromkeys(names, True)}}
+        self.assertEqual(run.decide({"quantum": {**almost, **whole}}), "continue research")
+
+    def test_three_robots_leave_no_room_for_the_part_b_ratio(self):
+        """Known before running: six assignments bound the classical budget, so depth 3 can never pass at n = 3."""
+        best_case = {name: {"candidates_to_99": math.factorial(3)} for name in run.METHODS}
+        for depth, success, passes in ((3, 1.0, False), (2, 0.99, True), (2, 0.985, False)):
+            ratio = run.ratios([success], depth, [{"search": best_case}])
+            self.assertEqual(run.within(ratio, "local_search"), passes, (depth, success))
+
+    def test_partial_or_mismatched_receipts_cannot_be_scored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / name for name in ("a.json", "b.json")]
+            rows = [
+                [{"id": row.instance_id} for suite in run.load_evaluation(sizes).values() for row in suite]
+                for sizes in (run.PART_A_SIZES, run.PART_B_SIZES)
+            ]
+
+            def write(first, second, tuning="same"):
+                paths[0].write_text(json.dumps({"tuning_sha256": "same", "records": first}), encoding="utf-8")
+                paths[1].write_text(json.dumps({"tuning_sha256": tuning, "records": second}), encoding="utf-8")
+
+            for first, second in ((rows[0][:-1], rows[1]), (rows[0], rows[1][1:]), (rows[0], rows[1][:-1] + rows[1][:1])):
+                write(first, second)
+                with self.assertRaisesRegex(ValueError, "partial"):
+                    run.score(*paths)
+            write(*rows, tuning="other")
+            with self.assertRaisesRegex(ValueError, "different tuning"):
+                run.score(*paths)
+
+    def test_all_stages_run_end_to_end_on_throwaway_data(self):
+        """Sizes 5 and 6 stand in for 9 and 10, so no evaluation instance is read or scored here."""
+
+        def throwaway(sizes):
+            return {n: [small_instance(n, seed) for seed in (1, 2)][: 1 if n == 3 else 2] for n in sizes}
+
+        small = {"PART_A_SIZES": (5, 6), "DEPTHS": (2,), "CX_ERRORS": (0.0, 1e-4), "TRAJECTORIES": 64}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.multiple(run, load_evaluation=throwaway, **small),
+            mock.patch.object(search, "SEARCHES", 25),
+            redirect_stdout(io.StringIO()) as printed,
+        ):
+            paths = {name: Path(folder) / f"{name}.json" for name in ("tune", "part-a", "part-b", "score")}
+            for stage in ("tune", "part-a", "part-b"):
+                extra = ["--tuning", str(paths["tune"])] if stage != "tune" else []
+                self.assertEqual(run.main([stage, "--out", str(paths[stage]), *extra]), 0)
+            inputs = ["--part-a", str(paths["part-a"]), "--part-b", str(paths["part-b"])]
+            self.assertEqual(run.main(["score", "--out", str(paths["score"]), *inputs]), 0)
+            stored = {name: json.loads(path.read_bytes()) for name, path in paths.items()}
+            self.assertEqual(
+                run.summarize(stored["part-a"]["records"], stored["part-b"]["records"]), stored["score"]["summary"]
+            )
+        self.assertIn("Decision rule outcome: defer", printed.getvalue())  # Part B cannot pass at n = 3
+        for stage, sizes in (("part-a", (5, 6)), ("part-b", (3, 4))):
+            instances = [instance for suite in throwaway(sizes).values() for instance in suite]
+            for instance, record in zip(instances, stored[stage]["records"], strict=True):
+                costs = problem.assignment_costs(instance, problem.permutation_states(instance.n))
+                self.assertEqual((record["n"], record["optimum"]), (instance.n, int(costs.min())))
+                self.assertEqual({row["objective"] for row in record["exact"].values()}, {record["optimum"]})
+                self.assertEqual(set(record["quantum"]), {"frozen-n8/p2", "linear-extrap/p2"})
+                for method in run.METHODS:
+                    self.assertIn(record["search"][method]["candidates_to_99"], range(1, len(costs) + 1))
+
+    def test_cli_never_overwrites_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            existing = Path(folder) / "existing.json"
+            existing.write_text("keep", encoding="utf-8")
+            for stage in ("tune", "part-a", "part-b", "score"):
+                for arguments in ([stage, "--out", str(existing)], [stage], [stage, "--out", f"{folder}/no/x.json"]):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                        run.main(arguments)
+                    self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()
