@@ -187,6 +187,34 @@ class Exp001ReviewTests(unittest.TestCase):
         self.assertIn("--results", errors.getvalue())
         run.assert_not_called()
 
+    def test_cli_rejects_regenerate_into_frozen_input(self):
+        frozen_relative = str(exp.INSTANCES_PATH)
+        for argv in (
+            ["--regenerate", "--results", "unused.json"],
+            ["--regenerate", "--instances", frozen_relative, "--results", "unused.json"],
+        ):
+            with self.subTest(argv=argv):
+                with redirect_stderr(io.StringIO()) as errors, patch.object(exp, "run_benchmark") as run:
+                    with self.assertRaises(SystemExit) as exc:
+                        exp.main(argv)
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn("frozen input", errors.getvalue())
+                run.assert_not_called()
+
+    def test_cli_reports_existing_output_as_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            instances = folder / "instances.json"
+            exp.load_or_generate_instances(instances, regenerate=True)
+            results = folder / "results.json"
+            results.write_text("{}", encoding="utf-8")
+            with redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as exc:
+                    exp.main(["--instances", str(instances), "--results", str(results)])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("Refusing to overwrite", errors.getvalue())
+            self.assertEqual("{}", results.read_text(encoding="utf-8"))
+
     def test_missing_and_unexpected_inputs_are_rejected_before_solving(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(exp, "solve_milp_highs") as solve:
             folder = Path(tmp)
