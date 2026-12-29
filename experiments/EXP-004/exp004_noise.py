@@ -1,0 +1,1076 @@
+"""Dual-engine gate-by-gate local depolarizing and readout noise simulator for EXP-004 Tier-1.
+
+Matches EXP-003's gate-level depolarizing model:
+  - After every 2-qubit CX gate: uniform over the 15 non-identity 2-qubit Paulis with total
+    error probability ``p_2q``.
+  - After every 1-qubit gate (x, h, ry): uniform over {X, Y, Z} with total error probability
+    ``p_1q = 0.1 * p_2q``.
+  - Symmetric bit-flip readout error ``p_ro = 1e-3`` evaluated analytically both unmitigated
+    (scaling every weight-w Pauli expectation by (1 - 2 * p_ro)^w) and with exact tensor-product
+    confusion-matrix readout error mitigation (REM).
+
+Two complementary engines implement this identical physical channel:
+  1. ``ExactDensityMatrixEngine`` (cas4, 8 qubits, 256 x 256 real float64): exact density-matrix
+     evolution and exact reverse-mode CPTP adjoint gradients (zero Monte Carlo error).
+  2. ``BlockShortcutTrajectoryEngine`` (cas6 12q and cas8 16q; also cross-validated on cas4):
+     Rao-Blackwellized gate-by-gate local Pauli trajectories on dense float64 full-2^n statevectors
+     (32 KiB for 12q, 512 KiB for 16q) with exact precomputed block shortcuts on error-free blocks,
+     elementary 1Q/CX unpacking only on hit blocks, full-2^n sparse CSR operators (zero Fock
+     truncation), fixed Common Random Numbers (CRN) exact adjoint gradients for noisy optimization,
+     and independent fresh-seed batches for evaluation and QWC variance.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from bisect import bisect_right
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+import numpy as np
+from scipy.optimize import minimize
+from scipy.sparse import coo_matrix, csr_matrix
+
+import exp004_ansatz as ansatz
+import jw_utils
+
+__all__ = (
+    "NOISE_SWEEP_P2Q",
+    "ONE_QUBIT_ERROR_RATIO",
+    "PRIMARY_P2Q",
+    "PRIMARY_P_RO",
+    "TRAJECTORY_EVAL_COUNTS",
+    "TRAJECTORY_OPT_COUNTS",
+    "BlockShortcutTrajectoryEngine",
+    "ExactDensityMatrixEngine",
+    "SparsePauliOperator",
+    "build_full_jw_csr",
+    "build_full_jw_matrix",
+    "raw_readout_jw_terms",
+    "sample_fault_table",
+)
+
+ONE_QUBIT_ERROR_RATIO = 0.1
+NOISE_SWEEP_P2Q = (0.0, 1e-4, 3e-4, 1e-3)
+PRIMARY_P2Q = 1e-4
+PRIMARY_P_RO = 1e-3
+TRAJECTORY_OPT_COUNTS = {6: 16, 8: 8}
+TRAJECTORY_EVAL_COUNTS = {6: 256, 8: 128}
+
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+
+
+def raw_readout_jw_terms(jw_terms: dict[str, float], p_ro: float) -> dict[str, float]:
+    """Scale each weight-w non-identity Pauli coefficient by (1 - 2 * p_ro)^w for raw readout."""
+    if not (0.0 <= p_ro < 0.5):
+        raise ValueError(f"p_ro must lie in [0, 0.5), got {p_ro}")
+    eta = 1.0 - 2.0 * float(p_ro)
+    out: dict[str, float] = {}
+    for pstr, coeff in jw_terms.items():
+        if pstr == "I":
+            out[pstr] = float(coeff)
+        else:
+            weight = len(pstr.split())
+            out[pstr] = float(coeff) * (eta ** weight)
+    return out
+
+
+def build_full_jw_matrix(jw_terms: dict[str, float], n_qubits: int) -> np.ndarray:
+    """Build exact dense 2^n x 2^n real symmetric matrix of a real JW Pauli operator (n_qubits <= 10)."""
+    if n_qubits > 10:
+        raise ValueError(f"Dense full matrix is only intended for n_qubits <= 10, got {n_qubits}")
+    dim = 1 << n_qubits
+    basis = np.arange(dim, dtype=np.int64)
+    mat = np.zeros((dim, dim), dtype=np.complex128)
+    for pstr, coeff in jw_terms.items():
+        xm, zm, yc = jw_utils.sparse_str_to_masks(pstr, n_qubits=n_qubits)
+        scaled = complex(float(coeff)) * ((1j) ** (yc % 4))
+        if zm == 0:
+            signs = np.ones(dim, dtype=np.float64)
+        else:
+            signs = 1.0 - 2.0 * jw_utils._bit_parity(basis & zm, n_qubits).astype(np.float64)
+        mat[basis ^ xm, basis] += scaled * signs
+    max_imag = float(np.max(np.abs(mat.imag)))
+    if max_imag > 1e-10:
+        raise RuntimeError(f"Expected real symmetric JW matrix, got max imaginary part {max_imag:.3e}")
+    return np.ascontiguousarray(mat.real, dtype=np.float64)
+
+
+def build_full_jw_csr(jw_terms: dict[str, float], n_qubits: int) -> csr_matrix:
+    """Build exact full-2^n x 2^n real symmetric sparse CSR matrix (zero Fock truncation)."""
+    if not (1 <= n_qubits <= 16):
+        raise ValueError(f"build_full_jw_csr supports 1 <= n_qubits <= 16, got {n_qubits}")
+    dim = 1 << n_qubits
+    basis = np.arange(dim, dtype=np.int64)
+    diag = np.zeros(dim, dtype=np.float64)
+    off_map: dict[int, list[tuple[int, complex]]] = {}
+    for pstr, coeff in jw_terms.items():
+        cf = float(coeff)
+        if abs(cf) <= 1e-15:
+            continue
+        xm, zm, yc = jw_utils.sparse_str_to_masks(pstr, n_qubits=n_qubits)
+        scaled = complex(cf) * ((1j) ** (yc % 4))
+        if xm == 0:
+            if zm == 0:
+                diag += cf
+            else:
+                diag += float(scaled.real) * (
+                    1.0 - 2.0 * jw_utils._bit_parity(basis & zm, n_qubits).astype(np.float64)
+                )
+        else:
+            off_map.setdefault(xm, []).append((zm, scaled))
+
+    row_blocks: list[np.ndarray] = []
+    col_blocks: list[np.ndarray] = []
+    val_blocks: list[np.ndarray] = []
+    diag_nz = np.abs(diag) > 1e-13
+    if np.any(diag_nz):
+        idx_d = basis[diag_nz]
+        row_blocks.append(idx_d)
+        col_blocks.append(idx_d)
+        val_blocks.append(diag[diag_nz])
+
+    for xm, terms in off_map.items():
+        vals = np.zeros(dim, dtype=np.complex128)
+        for zm, scaled in terms:
+            if zm == 0:
+                vals += scaled
+            else:
+                vals += scaled * (1.0 - 2.0 * jw_utils._bit_parity(basis & zm, n_qubits).astype(np.float64))
+        max_imag = float(np.max(np.abs(vals.imag)))
+        if max_imag > 1e-10:
+            raise RuntimeError(f"Non-real matrix element in full-space CSR operator: {max_imag:.3e}")
+        vr = vals.real
+        keep = np.abs(vr) > 1e-13
+        if np.any(keep):
+            idx_k = basis[keep]
+            row_blocks.append(idx_k ^ xm)
+            col_blocks.append(idx_k)
+            val_blocks.append(vr[keep])
+
+    if not row_blocks:
+        return csr_matrix((dim, dim), dtype=np.float64)
+    return coo_matrix(
+        (np.concatenate(val_blocks), (np.concatenate(row_blocks), np.concatenate(col_blocks))),
+        shape=(dim, dim),
+        dtype=np.float64,
+    ).tocsr()
+
+
+# --- Exact 8-qubit Density Matrix Operations (6-axis 1Q / 10-axis 2Q float64 views) -----------
+
+
+def _apply_1q_gate_dm(rho: np.ndarray, gate: ansatz.Gate, n_q: int, adjoint: bool = False) -> None:
+    """In-place exact real 1Q gate U rho U^T on a (2^n, 2^n) float64 density matrix."""
+    kind = gate[0]
+    q = int(gate[1])
+    a = 1 << (n_q - 1 - q)
+    b = 1 << q
+    R = rho.reshape(a, 2, b, a, 2, b)
+    if kind == "x":
+        tmp = R[:, 0, :, :, :, :].copy()
+        R[:, 0, :, :, :, :] = R[:, 1, :, :, :, :]
+        R[:, 1, :, :, :, :] = tmp
+        tmp_b = R[:, :, :, :, 0, :].copy()
+        R[:, :, :, :, 0, :] = R[:, :, :, :, 1, :]
+        R[:, :, :, :, 1, :] = tmp_b
+        return
+    if kind == "h":
+        u00, u01, u10, u11 = _INV_SQRT2, _INV_SQRT2, _INV_SQRT2, -_INV_SQRT2
+    elif kind == "ry":
+        angle = -float(gate[2]) if adjoint else float(gate[2])
+        c, s = math.cos(0.5 * angle), math.sin(0.5 * angle)
+        u00, u01, u10, u11 = c, -s, s, c
+    else:
+        raise ValueError(f"Unsupported 1Q gate for DM: {gate!r}")
+    k0 = R[:, 0, :, :, :, :].copy()
+    k1 = R[:, 1, :, :, :, :].copy()
+    R[:, 0, :, :, :, :] = u00 * k0 + u01 * k1
+    R[:, 1, :, :, :, :] = u10 * k0 + u11 * k1
+    b0 = R[:, :, :, :, 0, :].copy()
+    b1 = R[:, :, :, :, 1, :].copy()
+    R[:, :, :, :, 0, :] = u00 * b0 + u01 * b1
+    R[:, :, :, :, 1, :] = u10 * b0 + u11 * b1
+
+
+def _apply_cx_dm(rho: np.ndarray, c: int, t: int, n_q: int) -> None:
+    """In-place alias-safe exact CX(c, t) rho CX(c, t) on a (2^n, 2^n) float64 density matrix."""
+    hi, lo = (c, t) if c > t else (t, c)
+    a = 1 << (n_q - 1 - hi)
+    m = 1 << (hi - lo - 1)
+    b = 1 << lo
+    R = rho.reshape(a, 2, m, 2, b, a, 2, m, 2, b)
+    if c > t:
+        tmp_k = R[:, 1, :, 0, :, :, :, :, :, :].copy()
+        R[:, 1, :, 0, :, :, :, :, :, :] = R[:, 1, :, 1, :, :, :, :, :, :]
+        R[:, 1, :, 1, :, :, :, :, :, :] = tmp_k
+        tmp_b = R[:, :, :, :, :, :, 1, :, 0, :].copy()
+        R[:, :, :, :, :, :, 1, :, 0, :] = R[:, :, :, :, :, :, 1, :, 1, :]
+        R[:, :, :, :, :, :, 1, :, 1, :] = tmp_b
+    else:
+        tmp_k = R[:, 0, :, 1, :, :, :, :, :, :].copy()
+        R[:, 0, :, 1, :, :, :, :, :, :] = R[:, 1, :, 1, :, :, :, :, :, :]
+        R[:, 1, :, 1, :, :, :, :, :, :] = tmp_k
+        tmp_b = R[:, :, :, :, :, :, 0, :, 1, :].copy()
+        R[:, :, :, :, :, :, 0, :, 1, :] = R[:, :, :, :, :, :, 1, :, 1, :]
+        R[:, :, :, :, :, :, 1, :, 1, :] = tmp_b
+
+
+def _depolarize_1q_dm(rho: np.ndarray, q: int, p_1q: float, n_q: int) -> None:
+    if p_1q <= 0.0:
+        return
+    lam = 1.0 - (4.0 / 3.0) * p_1q
+    w = 0.5 * (1.0 - lam)
+    a = 1 << (n_q - 1 - q)
+    b = 1 << q
+    R = rho.reshape(a, 2, b, a, 2, b)
+    tr_blk = R[:, 0, :, :, 0, :] + R[:, 1, :, :, 1, :]
+    rho *= lam
+    tr_blk *= w
+    R[:, 0, :, :, 0, :] += tr_blk
+    R[:, 1, :, :, 1, :] += tr_blk
+
+
+def _depolarize_2q_dm(rho: np.ndarray, q0: int, q1: int, p_2q: float, n_q: int) -> None:
+    if p_2q <= 0.0:
+        return
+    lam = 1.0 - (16.0 / 15.0) * p_2q
+    w = 0.25 * (1.0 - lam)
+    hi, lo = (q0, q1) if q0 > q1 else (q1, q0)
+    a = 1 << (n_q - 1 - hi)
+    m = 1 << (hi - lo - 1)
+    b = 1 << lo
+    R = rho.reshape(a, 2, m, 2, b, a, 2, m, 2, b)
+    tr_blk = (
+        R[:, 0, :, 0, :, :, 0, :, 0, :]
+        + R[:, 0, :, 1, :, :, 0, :, 1, :]
+        + R[:, 1, :, 0, :, :, 1, :, 0, :]
+        + R[:, 1, :, 1, :, :, 1, :, 1, :]
+    )
+    rho *= lam
+    tr_blk *= w
+    R[:, 0, :, 0, :, :, 0, :, 0, :] += tr_blk
+    R[:, 0, :, 1, :, :, 0, :, 1, :] += tr_blk
+    R[:, 1, :, 0, :, :, 1, :, 0, :] += tr_blk
+    R[:, 1, :, 1, :, :, 1, :, 1, :] += tr_blk
+
+
+def _dm_ry_deriv(lam: np.ndarray, rho: np.ndarray, q: int, n_q: int) -> float:
+    """Return Tr(lam * M_{Y,q} * rho) where M_Y = [[0, -1], [1, 0]] acts on ket axis of rho."""
+    a = 1 << (n_q - 1 - q)
+    b = 1 << q
+    L = lam.reshape(a, 2, b, a, 2, b)
+    R = rho.reshape(a, 2, b, a, 2, b)
+    return float(
+        np.sum(L[:, 1, :, :, :, :] * R[:, 0, :, :, :, :])
+        - np.sum(L[:, 0, :, :, :, :] * R[:, 1, :, :, :, :])
+    )
+
+
+def _apply_noisy_gate_dm(rho: np.ndarray, gate: ansatz.Gate, p_2q: float, n_q: int) -> None:
+    if gate[0] == "cx":
+        _apply_cx_dm(rho, int(gate[1]), int(gate[2]), n_q)
+        _depolarize_2q_dm(rho, int(gate[1]), int(gate[2]), p_2q, n_q)
+    else:
+        _apply_1q_gate_dm(rho, gate, n_q, adjoint=False)
+        _depolarize_1q_dm(rho, int(gate[1]), p_2q * ONE_QUBIT_ERROR_RATIO, n_q)
+
+
+class ExactDensityMatrixEngine:
+    """Exact gate-by-gate local depolarizing density-matrix simulator for cas4 (n_qubits = 8)."""
+
+    def __init__(self, spec: ansatz.AnsatzSpec, jw_obj: dict[str, Any], p_ro: float = PRIMARY_P_RO) -> None:
+        if spec.n_qubits > 10:
+            raise ValueError(f"ExactDensityMatrixEngine only supports n_qubits <= 10, got {spec.n_qubits}")
+        self.spec = spec
+        self.n_q = spec.n_qubits
+        self.dim = 1 << self.n_q
+        self.p_ro = float(p_ro)
+        self.identity_coeff = float(jw_obj.get("identity_coeff", 0.0))
+        self.H_full = build_full_jw_matrix(jw_obj["terms"], self.n_q)
+        self.H_raw_full = build_full_jw_matrix(raw_readout_jw_terms(jw_obj["terms"], self.p_ro), self.n_q)
+        self.S2_full = build_full_jw_matrix(jw_utils.build_s2_jw(spec.n_orb)["terms"], self.n_q)
+        self.H_obj_full = (
+            self.H_full + spec.spin_penalty * self.S2_full if spec.use_spin_penalty else self.H_full
+        )
+
+    def _init_zero_dm(self) -> np.ndarray:
+        rho = np.zeros((self.dim, self.dim), dtype=np.float64)
+        rho[0, 0] = 1.0
+        return rho
+
+    def evolve_density_matrix(self, theta: Sequence[float], p_2q: float) -> np.ndarray:
+        """Return exact 2^n x 2^n density matrix rho(theta; p_2q) after gate-by-gate local noise."""
+        rho = self._init_zero_dm()
+        for gate in self.spec.build_circuit_gates(theta):
+            _apply_noisy_gate_dm(rho, gate, p_2q, self.n_q)
+        return rho
+
+    def evaluate_from_dm(self, rho: np.ndarray) -> dict[str, float]:
+        e_rem = float(np.real(np.sum(self.H_full * rho)))
+        e_raw = float(np.real(np.sum(self.H_raw_full * rho)))
+        s2 = float(np.real(np.sum(self.S2_full * rho)))
+        obj = e_rem + (self.spec.spin_penalty * s2 if self.spec.use_spin_penalty else 0.0)
+        return {
+            "energy_rem_ha": e_rem,
+            "energy_raw_ha": e_raw,
+            "readout_bias_mha": (e_raw - e_rem) * 1000.0,
+            "s_squared": s2,
+            "objective_ha": obj,
+            "trace": float(np.real(np.trace(rho))),
+        }
+
+    def evaluate_noisy(self, theta: Sequence[float], p_2q: float) -> tuple[dict[str, float], np.ndarray]:
+        rho = self.evolve_density_matrix(theta, p_2q)
+        return self.evaluate_from_dm(rho), rho
+
+    def energy_and_grad(
+        self, theta: Sequence[float], p_2q: float, observable_full: np.ndarray | None = None
+    ) -> tuple[float, np.ndarray]:
+        """Exact noisy objective value and reverse-mode CPTP adjoint gradient (single forward + backward)."""
+        obs = self.H_obj_full if observable_full is None else observable_full
+        p_1q = p_2q * ONE_QUBIT_ERROR_RATIO
+        rho = self._init_zero_dm()
+        for gate in self.spec.hf_prep_gates:
+            _apply_noisy_gate_dm(rho, gate, p_2q, self.n_q)
+
+        # Single forward pass storing only post-unitary rho at parameterized RY gates (no replay pass).
+        forward_groups: list[list[tuple[ansatz.Gate, float, np.ndarray | None]]] = []
+        for val, group in zip(theta, self.spec.param_groups):
+            th = float(val)
+            group_gates: list[tuple[ansatz.Gate, float, np.ndarray | None]] = []
+            for prim in group.primitives:
+                for spec in prim.gate_specs:
+                    if spec[0] == "ry":
+                        q = int(spec[1])
+                        coeff = float(spec[2])
+                        gate: ansatz.Gate = ("ry", q, coeff * th)
+                        _apply_1q_gate_dm(rho, gate, self.n_q, adjoint=False)
+                        rho_after_unitary: np.ndarray | None = rho.copy()
+                        _depolarize_1q_dm(rho, q, p_1q, self.n_q)
+                        group_gates.append((gate, coeff, rho_after_unitary))
+                    else:
+                        _apply_noisy_gate_dm(rho, spec, p_2q, self.n_q)
+                        group_gates.append((spec, 0.0, None))
+            forward_groups.append(group_gates)
+
+        val_obj = float(np.sum(obs * rho))
+        # Shift out mean diagonal (proportional to I, whose CPTP derivative is identically 0)
+        # to eliminate ~500x float64 cancellation from the ~ -538 Ha nuclear/core energy offset.
+        diag_shift = float(np.trace(obs) / self.dim)
+        lam = np.ascontiguousarray(obs - diag_shift * np.eye(self.dim, dtype=np.float64), dtype=np.float64)
+        grad = np.zeros(self.spec.n_params, dtype=np.float64)
+
+        for p_idx in range(self.spec.n_params - 1, -1, -1):
+            g_acc = 0.0
+            for gate, coeff, rho_after_unitary in reversed(forward_groups[p_idx]):
+                if gate[0] == "cx":
+                    _depolarize_2q_dm(lam, int(gate[1]), int(gate[2]), p_2q, self.n_q)
+                    _apply_cx_dm(lam, int(gate[1]), int(gate[2]), self.n_q)
+                else:
+                    _depolarize_1q_dm(lam, int(gate[1]), p_1q, self.n_q)
+                    if gate[0] == "ry" and coeff != 0.0:
+                        assert rho_after_unitary is not None
+                        g_acc += coeff * _dm_ry_deriv(lam, rho_after_unitary, int(gate[1]), self.n_q)
+                    _apply_1q_gate_dm(lam, gate, self.n_q, adjoint=True)
+            grad[p_idx] = g_acc
+        return val_obj, grad
+
+    def optimize_noisy(
+        self, theta0: np.ndarray, p_2q: float = PRIMARY_P2Q, maxiter: int = 30
+    ) -> dict[str, Any]:
+        t_wall0 = time.perf_counter()
+        t_cpu0 = time.process_time()
+
+        def _shifted_obj(x: np.ndarray) -> tuple[float, np.ndarray]:
+            val, grad = self.energy_and_grad(x, p_2q)
+            return val - self.identity_coeff, grad
+
+        res = minimize(
+            _shifted_obj,
+            np.asarray(theta0, dtype=np.float64),
+            method="L-BFGS-B",
+            jac=True,
+            options={"gtol": 1e-4, "ftol": 1e-8, "maxiter": maxiter},
+        )
+        t_wall = time.perf_counter() - t_wall0
+        t_cpu = time.process_time() - t_cpu0
+        metrics, rho = self.evaluate_noisy(res.x, p_2q)
+        return {
+            "theta": [float(x) for x in res.x],
+            "metrics": metrics,
+            "rho": rho,
+            "nit": int(res.nit),
+            "nfev": int(res.nfev),
+            "converged": bool(res.success),
+            "message": str(res.message),
+            "wall_time_s": float(t_wall),
+            "cpu_time_s": float(t_cpu),
+        }
+
+
+# --- Sparse Full-2^n Pauli Operator Evaluator (kept for sparse-state tests/helpers) -----------
+
+
+class SparsePauliOperator:
+    """Fast exact <psi | O | psi> on arbitrary full-2^n SparseStates."""
+
+    def __init__(self, jw_terms: dict[str, float], n_qubits: int) -> None:
+        self.n_qubits = n_qubits
+        self.diag_const = 0.0
+        self.diag_z: list[tuple[int, float]] = []
+        self.offdiag_groups: list[tuple[int, list[tuple[int, complex]]]] = []
+        off_map: dict[int, list[tuple[int, complex]]] = {}
+        for pstr, coeff in jw_terms.items():
+            cf = float(coeff)
+            if abs(cf) <= 1e-15:
+                continue
+            xm, zm, yc = jw_utils.sparse_str_to_masks(pstr, n_qubits=n_qubits)
+            scaled = complex(cf) * ((1j) ** (yc % 4))
+            if xm == 0:
+                if zm == 0:
+                    self.diag_const += cf
+                else:
+                    self.diag_z.append((zm, float(scaled.real)))
+            else:
+                off_map.setdefault(xm, []).append((zm, scaled))
+        self.offdiag_groups = sorted(off_map.items(), key=lambda item: item[0])
+
+    def expectation(self, state: ansatz.SparseState, place: np.ndarray) -> float:
+        """Return exact Re(<psi | O | psi>) for an arbitrary full-2^n SparseState."""
+        keys, amps = state
+        if len(keys) == 0:
+            return 0.0
+        probs = amps.real * amps.real + amps.imag * amps.imag
+        total = self.diag_const * float(np.sum(probs))
+        for zm, coeff in self.diag_z:
+            signs = 1.0 - 2.0 * jw_utils._bit_parity(keys & zm, self.n_qubits).astype(np.float64)
+            total += coeff * float(np.dot(probs, signs))
+
+        if not self.offdiag_groups:
+            return total
+
+        place[keys] = np.arange(len(keys), dtype=np.int32)
+        off_acc = 0.0j
+        for xm, terms in self.offdiag_groups:
+            targets = keys ^ xm
+            pos = place[targets]
+            hit = pos >= 0
+            if not np.any(hit):
+                continue
+            hk = keys[hit]
+            prod = amps[pos[hit]].conj() * amps[hit]
+            for zm, scaled in terms:
+                if zm == 0:
+                    off_acc += scaled * np.sum(prod)
+                else:
+                    signs = 1.0 - 2.0 * jw_utils._bit_parity(hk & zm, self.n_qubits).astype(np.float64)
+                    off_acc += scaled * np.dot(prod, signs)
+        place[keys] = -1
+        return float(total + off_acc.real)
+
+
+# --- Dense Real float64 Full-2^n Gate & Primitive Kernels (32 KiB for 12q, 512 KiB for 16q) ---
+
+
+def _apply_gate_dense(psi: np.ndarray, gate: ansatz.Gate, n_q: int, adjoint: bool = False) -> None:
+    """In-place exact real elementary gate ('x', 'h', 'ry', 'cx') on dense 2^n float64 vector."""
+    kind = gate[0]
+    if kind == "cx":
+        c, t = int(gate[1]), int(gate[2])
+        hi, lo = (c, t) if c > t else (t, c)
+        a = 1 << (n_q - 1 - hi)
+        m = 1 << (hi - lo - 1)
+        b = 1 << lo
+        V = psi.reshape(a, 2, m, 2, b)
+        if c > t:
+            tmp = V[:, 1, :, 0, :].copy()
+            V[:, 1, :, 0, :] = V[:, 1, :, 1, :]
+            V[:, 1, :, 1, :] = tmp
+        else:
+            tmp = V[:, 0, :, 1, :].copy()
+            V[:, 0, :, 1, :] = V[:, 1, :, 1, :]
+            V[:, 1, :, 1, :] = tmp
+        return
+    q = int(gate[1])
+    a = 1 << (n_q - 1 - q)
+    b = 1 << q
+    V = psi.reshape(a, 2, b)
+    if kind == "x":
+        tmp = V[:, 0, :].copy()
+        V[:, 0, :] = V[:, 1, :]
+        V[:, 1, :] = tmp
+        return
+    if kind == "h":
+        v0 = V[:, 0, :].copy()
+        v1 = V[:, 1, :].copy()
+        V[:, 0, :] = _INV_SQRT2 * (v0 + v1)
+        V[:, 1, :] = _INV_SQRT2 * (v0 - v1)
+        return
+    if kind == "ry":
+        angle = -float(gate[2]) if adjoint else float(gate[2])
+        c, s = math.cos(0.5 * angle), math.sin(0.5 * angle)
+        v0 = V[:, 0, :].copy()
+        v1 = V[:, 1, :].copy()
+        V[:, 0, :] = c * v0 - s * v1
+        V[:, 1, :] = s * v0 + c * v1
+        return
+    raise ValueError(f"Unsupported dense gate: {gate!r}")
+
+
+def _ry_deriv_dot_dense(lam: np.ndarray, psi_after: np.ndarray, q: int, n_q: int) -> float:
+    """Return <lam | d(RY(a))/da | psi_before> = 0.5 * <lam | M_{Y,q} | psi_after>."""
+    a = 1 << (n_q - 1 - q)
+    b = 1 << q
+    L = lam.reshape(a, 2, b)
+    P = psi_after.reshape(a, 2, b)
+    return 0.5 * float(np.sum(L[:, 1, :] * P[:, 0, :]) - np.sum(L[:, 0, :] * P[:, 1, :]))
+
+
+def _apply_real_pauli_dense(
+    psi: np.ndarray, qubits: Sequence[int], code: int, n_q: int, adjoint: bool = False
+) -> None:
+    """In-place exact real Pauli factor R(P) = (-i)^y_count * P (and R(P)^T when adjoint=True).
+
+    Because every circuit gate is real orthogonal, dropping the scalar global phase i^y_count
+    keeps every trajectory strictly real float64 while preserving every Hermitian expectation
+    <psi|O|psi> and exact adjoint backpropagation (with R(P)^T = (-1)^y_count * R(P)).
+    """
+    c = int(code)
+    y_count = 0
+    for q in reversed(qubits):
+        c, digit = divmod(c, 4)
+        if digit == 0:
+            continue
+        a = 1 << (n_q - 1 - q)
+        b = 1 << q
+        V = psi.reshape(a, 2, b)
+        if digit in (2, 3):  # Z or Y: negate |1> before flipping bit
+            V[:, 1, :] *= -1.0
+        if digit in (1, 2):  # X or Y: swap |0> and |1>
+            tmp = V[:, 0, :].copy()
+            V[:, 0, :] = V[:, 1, :]
+            V[:, 1, :] = tmp
+        if digit == 2:
+            y_count += 1
+    if adjoint and (y_count & 1):
+        psi *= -1.0
+
+
+def _apply_primitive_dense(
+    psi: np.ndarray, ia: np.ndarray, ib: np.ndarray, sgn: float | np.ndarray, phi: float
+) -> None:
+    """In-place exact dense 2^n excitation shortcut on precomputed active pairs (ia, ib, sgn)."""
+    c, s = math.cos(phi), math.sin(phi)
+    if abs(s) <= 1e-15 and c > 0.0:
+        return
+    # Fancy indexing on 1D NumPy arrays always returns fresh copies (no redundant .copy()).
+    va = psi[ia]
+    vb = psi[ib]
+    psi[ia] = c * va - s * sgn * vb
+    psi[ib] = s * sgn * va + c * vb
+
+
+def _primitive_deriv_dot_dense(
+    lam: np.ndarray,
+    psi_after: np.ndarray,
+    ia: np.ndarray,
+    ib: np.ndarray,
+    sgn: float | np.ndarray,
+    scale: float,
+) -> float:
+    return float(scale * np.sum(lam[ib] * sgn * psi_after[ia] - lam[ia] * sgn * psi_after[ib]))
+
+
+# --- Zero-Truncated Conditioned Gate-Error Sampler --------------------------------------------
+
+
+def _sample_pos_binomial(n: int, p: float, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Exact draws from Binomial(n, p) conditioned on k >= 1 (zero rejection loops)."""
+    if n <= 0 or p <= 0.0:
+        raise ValueError(f"Cannot sample positive binomial with n={n}, p={p}")
+    if p >= 1.0:
+        return np.full(count, n, dtype=np.int64)
+    denom = -math.expm1(n * math.log1p(-p))
+    pmf: list[float] = []
+    log_p = math.log(p)
+    log_q = math.log1p(-p)
+    log_n_fact = math.lgamma(n + 1)
+    cum = 0.0
+    k = 1
+    while k <= n:
+        log_pk = log_n_fact - math.lgamma(k + 1) - math.lgamma(n - k + 1) + k * log_p + (n - k) * log_q
+        pk = math.exp(log_pk) / denom
+        pmf.append(pk)
+        cum += pk
+        if cum >= 1.0 - 1e-15 and k >= max(10, int(n * p + 12.0 * math.sqrt(max(1.0, n * p)))):
+            break
+        k += 1
+    cdf = np.cumsum(np.asarray(pmf, dtype=np.float64))
+    cdf[-1] = 1.0
+    u = rng.random(size=count)
+    return (np.searchsorted(cdf, u, side="right") + 1).astype(np.int64)
+
+
+@dataclass(frozen=True)
+class FaultPattern:
+    """One conditioned-on-error Pauli fault assignment across elementary gates."""
+
+    errors: dict[int, int]  # global_gate_index -> pauli_code (1..15 for cx, 1..3 for 1Q)
+    first_block: int
+
+
+def sample_fault_table(
+    two_gate_ids: Sequence[int],
+    one_gate_ids: Sequence[int],
+    block_begins: Sequence[int],
+    p_2q: float,
+    count: int,
+    rng: np.random.Generator,
+) -> tuple[float, list[FaultPattern]]:
+    """Sample ``count`` exact conditioned-on-error fault patterns and return (p_0, patterns)."""
+    n2 = len(two_gate_ids)
+    n1 = len(one_gate_ids)
+    p1 = float(p_2q) * ONE_QUBIT_ERROR_RATIO
+    if p_2q <= 0.0 or (n2 == 0 and n1 == 0):
+        return 1.0, []
+
+    log_p0_2 = n2 * math.log1p(-p_2q)
+    log_p0_1 = n1 * math.log1p(-p1)
+    p0 = math.exp(log_p0_2 + log_p0_1)
+    q_any = -math.expm1(log_p0_2 + log_p0_1)
+    q_two = -math.expm1(log_p0_2)
+    prob_two_pos = q_two / q_any if q_any > 0.0 else 0.0
+
+    has_two = rng.random(size=count) < prob_two_pos
+    n_with_two = int(np.sum(has_two))
+    n_only_one = count - n_with_two
+
+    k2_arr = np.zeros(count, dtype=np.int64)
+    k1_arr = np.zeros(count, dtype=np.int64)
+    if n_with_two > 0:
+        k2_arr[has_two] = _sample_pos_binomial(n2, p_2q, n_with_two, rng)
+        k1_arr[has_two] = rng.binomial(n1, p1, size=n_with_two)
+    if n_only_one > 0:
+        k1_arr[~has_two] = _sample_pos_binomial(n1, p1, n_only_one, rng)
+
+    two_arr = np.asarray(two_gate_ids, dtype=np.int64)
+    one_arr = np.asarray(one_gate_ids, dtype=np.int64)
+    patterns: list[FaultPattern] = []
+    for k2, k1 in zip(k2_arr.tolist(), k1_arr.tolist()):
+        errors: dict[int, int] = {}
+        if k2 > 0:
+            chosen2 = rng.choice(n2, size=k2, replace=False)
+            codes2 = rng.integers(1, 16, size=k2).tolist()
+            for idx_g, code in zip(chosen2.tolist(), codes2):
+                errors[int(two_arr[idx_g])] = int(code)
+        if k1 > 0:
+            chosen1 = rng.choice(n1, size=k1, replace=False)
+            codes1 = rng.integers(1, 4, size=k1).tolist()
+            for idx_g, code in zip(chosen1.tolist(), codes1):
+                errors[int(one_arr[idx_g])] = int(code)
+        first_gate = min(errors)
+        first_block = bisect_right(block_begins, first_gate) - 1
+        patterns.append(FaultPattern(errors=errors, first_block=first_block))
+    return p0, patterns
+
+
+# --- Rao-Blackwellized Block-Shortcut Dense Trajectory Engine (cas6 / cas8 & cas4 xcheck) -----
+
+
+@dataclass(frozen=True)
+class _CircuitBlock:
+    param_idx: int  # -1 for HF prep block, 0..n_params-1 for excitation primitives
+    primitive: ansatz.ExcitationPrimitive | None
+    dense_key: tuple[tuple[int, ...], tuple[int, ...]] | None
+    gate_specs: tuple[ansatz.GateSpec, ...]
+    begin_gate: int
+    end_gate: int
+
+
+def _gate_qubits(gate: ansatz.Gate) -> tuple[int, ...]:
+    return (int(gate[1]), int(gate[2])) if gate[0] == "cx" else (int(gate[1]),)
+
+
+class BlockShortcutTrajectoryEngine:
+    """Rao-Blackwellized gate-by-gate local depolarizing trajectory engine on dense 2^n float64."""
+
+    def __init__(self, spec: ansatz.AnsatzSpec, jw_obj: dict[str, Any], p_ro: float = PRIMARY_P_RO) -> None:
+        self.spec = spec
+        self.n_q = spec.n_qubits
+        self.dim = 1 << self.n_q
+        self.p_ro = float(p_ro)
+        self.identity_coeff = float(jw_obj.get("identity_coeff", 0.0))
+
+        self.H_csr = build_full_jw_csr(jw_obj["terms"], self.n_q)
+        self.H_raw_csr = build_full_jw_csr(raw_readout_jw_terms(jw_obj["terms"], self.p_ro), self.n_q)
+        self.S2_csr = build_full_jw_csr(jw_utils.build_s2_jw(spec.n_orb)["terms"], self.n_q)
+        if spec.use_spin_penalty:
+            obj_terms = dict(jw_obj["terms"])
+            for pstr, c in jw_utils.build_s2_jw(spec.n_orb)["terms"].items():
+                obj_terms[pstr] = obj_terms.get(pstr, 0.0) + spec.spin_penalty * float(c)
+        else:
+            obj_terms = dict(jw_obj["terms"])
+        self._obj_const = float(obj_terms.get("I", 0.0))
+        shifted_obj_terms = {k: v for k, v in obj_terms.items() if k != "I"}
+        self._H_obj_shifted_csr = build_full_jw_csr(shifted_obj_terms, self.n_q)
+
+        # Precompute unique dense (ia, ib, sgn) tables once per distinct (src, dst) excitation.
+        basis = np.arange(self.dim, dtype=np.int64)
+        self._dense_tables: dict[
+            tuple[tuple[int, ...], tuple[int, ...]], tuple[np.ndarray, np.ndarray, float | np.ndarray]
+        ] = {}
+
+        blocks: list[_CircuitBlock] = []
+        two_ids: list[int] = []
+        one_ids: list[int] = []
+        cursor = 0
+
+        def _register(
+            param_idx: int, prim: ansatz.ExcitationPrimitive | None, gspecs: tuple[ansatz.GateSpec, ...]
+        ) -> None:
+            nonlocal cursor
+            begin = cursor
+            for g in gspecs:
+                if g[0] == "cx":
+                    two_ids.append(cursor)
+                else:
+                    one_ids.append(cursor)
+                cursor += 1
+            dkey: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+            if prim is not None:
+                dkey = (prim.src, prim.dst)
+                if dkey not in self._dense_tables:
+                    ia = np.flatnonzero(
+                        ((basis & prim.src_mask) == prim.src_mask) & ((basis & prim.dst_mask) == 0)
+                    ).astype(np.int32)
+                    ib = (ia ^ prim.flip_mask).astype(np.int32)
+                    if prim.parity_mask == 0:
+                        sgn: float | np.ndarray = float(prim.sign)
+                    else:
+                        sgn = (
+                            float(prim.sign)
+                            * (1.0 - 2.0 * jw_utils._bit_parity(ia.astype(np.int64) & prim.parity_mask, self.n_q))
+                        ).astype(np.float64)
+                    self._dense_tables[dkey] = (ia, ib, sgn)
+            blocks.append(
+                _CircuitBlock(
+                    param_idx=param_idx,
+                    primitive=prim,
+                    dense_key=dkey,
+                    gate_specs=gspecs,
+                    begin_gate=begin,
+                    end_gate=cursor,
+                )
+            )
+
+        _register(-1, None, spec.hf_prep_gates)
+        for p_idx, group in enumerate(spec.param_groups):
+            for prim in group.primitives:
+                _register(p_idx, prim, prim.gate_specs)
+
+        self.blocks = tuple(blocks)
+        self.block_begins = tuple(b.begin_gate for b in self.blocks)
+        self.two_gate_ids = tuple(two_ids)
+        self.one_gate_ids = tuple(one_ids)
+        self.zero_vec = np.zeros(self.dim, dtype=np.float64)
+        self.zero_vec[0] = 1.0
+
+    def _forward_ideal_checkpoints(
+        self, theta: Sequence[float], needed_blocks: set[int]
+    ) -> tuple[dict[int, np.ndarray], np.ndarray]:
+        """Run one forward ideal pass, saving copies ONLY at requested first_block indices."""
+        saved: dict[int, np.ndarray] = {}
+        cur = self.zero_vec.copy()
+        for b_idx, blk in enumerate(self.blocks):
+            if b_idx in needed_blocks:
+                saved[b_idx] = cur.copy()
+            if blk.primitive is None:
+                for gate in blk.gate_specs:
+                    _apply_gate_dense(cur, gate, self.n_q, adjoint=False)
+            else:
+                assert blk.dense_key is not None
+                ia, ib, sgn = self._dense_tables[blk.dense_key]
+                _apply_primitive_dense(cur, ia, ib, sgn, blk.primitive.scale * float(theta[blk.param_idx]))
+        return saved, cur
+
+    def _evolve_fault_trajectory(
+        self,
+        theta: Sequence[float],
+        saved_ideal: dict[int, np.ndarray],
+        pattern: FaultPattern,
+    ) -> np.ndarray:
+        """Evolve one conditioned-on-error trajectory starting from its first hit block."""
+        cur = saved_ideal[pattern.first_block].copy()
+        errors = pattern.errors
+        for b_idx in range(pattern.first_block, len(self.blocks)):
+            blk = self.blocks[b_idx]
+            has_err = any(blk.begin_gate <= g < blk.end_gate for g in errors)
+            if not has_err and blk.primitive is not None:
+                assert blk.dense_key is not None
+                ia, ib, sgn = self._dense_tables[blk.dense_key]
+                _apply_primitive_dense(cur, ia, ib, sgn, blk.primitive.scale * float(theta[blk.param_idx]))
+            else:
+                th = 0.0 if blk.param_idx < 0 else float(theta[blk.param_idx])
+                gates = (
+                    blk.gate_specs
+                    if blk.primitive is None
+                    else ansatz.instantiate_gate_specs(blk.gate_specs, th)
+                )
+                for g_num, gate in enumerate(gates, blk.begin_gate):
+                    _apply_gate_dense(cur, gate, self.n_q, adjoint=False)
+                    if g_num in errors:
+                        _apply_real_pauli_dense(cur, _gate_qubits(gate), errors[g_num], self.n_q, adjoint=False)
+        return cur
+
+    def evaluate_noisy(
+        self,
+        theta: Sequence[float],
+        p_2q: float,
+        seed: int,
+        n_traj: int,
+        qwc_callback: Any | None = None,
+    ) -> tuple[dict[str, float], np.ndarray]:
+        """Evaluate Rao-Blackwellized local depolarizing expectations and Monte Carlo SEs.
+
+        If ``qwc_callback`` is provided, calls ``qwc_callback(idx, psi)`` on each error
+        trajectory so QWC ensemble expectations accumulate on the fly.
+        """
+        if p_2q <= 0.0:
+            _, ideal_vec = self._forward_ideal_checkpoints(theta, set())
+            e_id = float(np.dot(ideal_vec, self.H_csr @ ideal_vec))
+            e_raw_id = float(np.dot(ideal_vec, self.H_raw_csr @ ideal_vec))
+            s2_id = float(np.dot(ideal_vec, self.S2_csr @ ideal_vec))
+            obj_id = e_id + (self.spec.spin_penalty * s2_id if self.spec.use_spin_penalty else 0.0)
+            return (
+                {
+                    "p_zero_error": 1.0,
+                    "n_error_trajectories": 0,
+                    "energy_rem_ha": e_id,
+                    "energy_rem_se_ha": 0.0,
+                    "energy_raw_ha": e_raw_id,
+                    "energy_raw_se_ha": 0.0,
+                    "readout_bias_mha": (e_raw_id - e_id) * 1000.0,
+                    "s_squared": s2_id,
+                    "s_squared_se": 0.0,
+                    "objective_ha": obj_id,
+                },
+                ideal_vec,
+            )
+
+        rng = np.random.default_rng(int(seed))
+        p0, patterns = sample_fault_table(
+            self.two_gate_ids, self.one_gate_ids, self.block_begins, p_2q, n_traj, rng
+        )
+        needed = {pat.first_block for pat in patterns}
+        saved_ideal, ideal_vec = self._forward_ideal_checkpoints(theta, needed)
+        e_id = float(np.dot(ideal_vec, self.H_csr @ ideal_vec))
+        e_raw_id = float(np.dot(ideal_vec, self.H_raw_csr @ ideal_vec))
+        s2_id = float(np.dot(ideal_vec, self.S2_csr @ ideal_vec))
+
+        e_err = np.empty(n_traj, dtype=np.float64)
+        e_raw_err = np.empty(n_traj, dtype=np.float64)
+        s2_err = np.empty(n_traj, dtype=np.float64)
+
+        for idx, pat in enumerate(patterns):
+            vec = self._evolve_fault_trajectory(theta, saved_ideal, pat)
+            e_err[idx] = float(np.dot(vec, self.H_csr @ vec))
+            e_raw_err[idx] = float(np.dot(vec, self.H_raw_csr @ vec))
+            s2_err[idx] = float(np.dot(vec, self.S2_csr @ vec))
+            if qwc_callback is not None:
+                qwc_callback(idx, vec)
+
+        w_err = 1.0 - p0
+        inv_sqrt_m = 1.0 / math.sqrt(n_traj)
+        e_rem = p0 * e_id + w_err * float(np.mean(e_err))
+        e_rem_se = w_err * float(np.std(e_err, ddof=1)) * inv_sqrt_m if n_traj > 1 else 0.0
+        e_raw = p0 * e_raw_id + w_err * float(np.mean(e_raw_err))
+        e_raw_se = w_err * float(np.std(e_raw_err, ddof=1)) * inv_sqrt_m if n_traj > 1 else 0.0
+        s2 = p0 * s2_id + w_err * float(np.mean(s2_err))
+        s2_se = w_err * float(np.std(s2_err, ddof=1)) * inv_sqrt_m if n_traj > 1 else 0.0
+        obj = e_rem + (self.spec.spin_penalty * s2 if self.spec.use_spin_penalty else 0.0)
+
+        return (
+            {
+                "p_zero_error": float(p0),
+                "n_error_trajectories": int(n_traj),
+                "energy_rem_ha": float(e_rem),
+                "energy_rem_se_ha": float(e_rem_se),
+                "energy_raw_ha": float(e_raw),
+                "energy_raw_se_ha": float(e_raw_se),
+                "readout_bias_mha": float((e_raw - e_rem) * 1000.0),
+                "s_squared": float(s2),
+                "s_squared_se": float(s2_se),
+                "objective_ha": float(obj),
+            },
+            ideal_vec,
+        )
+
+    def crn_energy_and_grad(
+        self,
+        theta: Sequence[float],
+        p0: float,
+        patterns: Sequence[FaultPattern],
+    ) -> tuple[float, np.ndarray]:
+        """Exact value and reverse-mode adjoint gradient of the Rao-Blackwellized CRN objective."""
+        n_blocks = len(self.blocks)
+        needed = {pat.first_block for pat in patterns} if (patterns and p0 < 1.0) else set()
+        saved_ideal, ideal_vec = self._forward_ideal_checkpoints(theta, needed)
+
+        H_id = self._H_obj_shifted_csr @ ideal_vec
+        e_id = float(np.dot(ideal_vec, H_id))
+        val_total = self._obj_const + p0 * e_id
+        grad = np.zeros(self.spec.n_params, dtype=np.float64)
+
+        prefix_adjoints: dict[int, np.ndarray] = {n_blocks: (2.0 * p0) * H_id}
+
+        if patterns and p0 < 1.0:
+            w_m = (1.0 - p0) / len(patterns)
+            for pat in patterns:
+                errors = pat.errors
+                cur = saved_ideal[pat.first_block].copy()
+                hit_logs: dict[int, list[tuple[int, ansatz.Gate, float, np.ndarray | None]]] = {}
+                for b_idx in range(pat.first_block, n_blocks):
+                    blk = self.blocks[b_idx]
+                    has_err = any(blk.begin_gate <= g < blk.end_gate for g in errors)
+                    if not has_err and blk.primitive is not None:
+                        assert blk.dense_key is not None
+                        ia, ib, sgn = self._dense_tables[blk.dense_key]
+                        _apply_primitive_dense(cur, ia, ib, sgn, blk.primitive.scale * float(theta[blk.param_idx]))
+                    else:
+                        th = 0.0 if blk.param_idx < 0 else float(theta[blk.param_idx])
+                        log: list[tuple[int, ansatz.Gate, float, np.ndarray | None]] = []
+                        for offset, spec in enumerate(blk.gate_specs):
+                            g_num = blk.begin_gate + offset
+                            if spec[0] == "ry":
+                                coeff = float(spec[2])
+                                gate: ansatz.Gate = ("ry", int(spec[1]), coeff * th)
+                                _apply_gate_dense(cur, gate, self.n_q, adjoint=False)
+                                st_after: np.ndarray | None = cur.copy()
+                            else:
+                                coeff = 0.0
+                                gate = spec
+                                _apply_gate_dense(cur, gate, self.n_q, adjoint=False)
+                                st_after = None
+                            if g_num in errors:
+                                _apply_real_pauli_dense(cur, _gate_qubits(gate), errors[g_num], self.n_q, adjoint=False)
+                            log.append((g_num, gate, coeff, st_after))
+                        hit_logs[b_idx] = log
+
+                H_m = self._H_obj_shifted_csr @ cur
+                val_total += w_m * float(np.dot(cur, H_m))
+                lam = (2.0 * w_m) * H_m
+
+                for b_idx in range(n_blocks - 1, pat.first_block - 1, -1):
+                    blk = self.blocks[b_idx]
+                    if b_idx not in hit_logs and blk.primitive is not None:
+                        assert blk.dense_key is not None
+                        ia, ib, sgn = self._dense_tables[blk.dense_key]
+                        grad[blk.param_idx] += _primitive_deriv_dot_dense(
+                            lam, cur, ia, ib, sgn, blk.primitive.scale
+                        )
+                        neg_phi = -blk.primitive.scale * float(theta[blk.param_idx])
+                        _apply_primitive_dense(cur, ia, ib, sgn, neg_phi)
+                        _apply_primitive_dense(lam, ia, ib, sgn, neg_phi)
+                    else:
+                        for g_num, gate, coeff, st_after in reversed(hit_logs[b_idx]):
+                            if g_num in errors:
+                                _apply_real_pauli_dense(cur, _gate_qubits(gate), errors[g_num], self.n_q, adjoint=True)
+                                _apply_real_pauli_dense(lam, _gate_qubits(gate), errors[g_num], self.n_q, adjoint=True)
+                            if gate[0] == "ry" and coeff != 0.0:
+                                assert st_after is not None
+                                grad[blk.param_idx] += coeff * _ry_deriv_dot_dense(
+                                    lam, st_after, int(gate[1]), self.n_q
+                                )
+                            _apply_gate_dense(cur, gate, self.n_q, adjoint=True)
+                            _apply_gate_dense(lam, gate, self.n_q, adjoint=True)
+
+                if pat.first_block in prefix_adjoints:
+                    prefix_adjoints[pat.first_block] += lam
+                else:
+                    prefix_adjoints[pat.first_block] = lam
+
+        # Single shared error-free backward sweep reversing ideal_vec and lam_acc in lockstep (O(1) RAM).
+        lam_acc = prefix_adjoints.get(n_blocks)
+        ideal_rev = ideal_vec
+        for b_idx in range(n_blocks - 1, -1, -1):
+            blk = self.blocks[b_idx]
+            if lam_acc is not None and blk.primitive is not None:
+                assert blk.dense_key is not None
+                ia, ib, sgn = self._dense_tables[blk.dense_key]
+                grad[blk.param_idx] += _primitive_deriv_dot_dense(
+                    lam_acc, ideal_rev, ia, ib, sgn, blk.primitive.scale
+                )
+                neg_phi = -blk.primitive.scale * float(theta[blk.param_idx])
+                _apply_primitive_dense(ideal_rev, ia, ib, sgn, neg_phi)
+                _apply_primitive_dense(lam_acc, ia, ib, sgn, neg_phi)
+            elif blk.primitive is not None:
+                assert blk.dense_key is not None
+                ia, ib, sgn = self._dense_tables[blk.dense_key]
+                _apply_primitive_dense(ideal_rev, ia, ib, sgn, -blk.primitive.scale * float(theta[blk.param_idx]))
+            else:
+                for gate in reversed(blk.gate_specs):
+                    _apply_gate_dense(ideal_rev, gate, self.n_q, adjoint=True)
+                    if lam_acc is not None:
+                        _apply_gate_dense(lam_acc, gate, self.n_q, adjoint=True)
+            if b_idx in prefix_adjoints:
+                if lam_acc is None:
+                    lam_acc = prefix_adjoints[b_idx].copy()
+                else:
+                    lam_acc += prefix_adjoints[b_idx]
+
+        return float(val_total), grad
+
+    def optimize_noisy_crn(
+        self,
+        theta0: np.ndarray,
+        p_2q: float,
+        crn_seed: int,
+        eval_seed: int,
+        n_opt_traj: int,
+        n_eval_traj: int,
+        maxiter: int = 25,
+        qwc_accumulator: Any | None = None,
+    ) -> dict[str, Any]:
+        """Optimize with fixed CRN fault patterns, then verify on an independent trajectory batch."""
+        t_wall0 = time.perf_counter()
+        t_cpu0 = time.process_time()
+        rng = np.random.default_rng(int(crn_seed))
+        p0, patterns = sample_fault_table(
+            self.two_gate_ids, self.one_gate_ids, self.block_begins, p_2q, n_opt_traj, rng
+        )
+
+        def _shifted_obj(x: np.ndarray) -> tuple[float, np.ndarray]:
+            val, grad = self.crn_energy_and_grad(x, p0, patterns)
+            return val - self._obj_const, grad
+
+        res = minimize(
+            _shifted_obj,
+            np.asarray(theta0, dtype=np.float64),
+            method="L-BFGS-B",
+            jac=True,
+            options={"gtol": 1e-4, "ftol": 1e-8, "maxiter": maxiter},
+        )
+        t_opt_wall = time.perf_counter() - t_wall0
+        t_opt_cpu = time.process_time() - t_cpu0
+
+        metrics, ideal_vec = self.evaluate_noisy(
+            res.x, p_2q, seed=eval_seed, n_traj=n_eval_traj, qwc_callback=qwc_accumulator
+        )
+        t_wall = time.perf_counter() - t_wall0
+        t_cpu = time.process_time() - t_cpu0
+        return {
+            "theta": [float(x) for x in res.x],
+            "metrics": metrics,
+            "ideal_vec": ideal_vec,
+            "crn_objective_ha": float(res.fun + self._obj_const),
+            "nit": int(res.nit),
+            "nfev": int(res.nfev),
+            "converged": bool(res.success),
+            "message": str(res.message),
+            "opt_wall_time_s": float(t_opt_wall),
+            "opt_cpu_time_s": float(t_opt_cpu),
+            "wall_time_s": float(t_wall),
+            "cpu_time_s": float(t_cpu),
+        }
