@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import math
+import os
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,9 @@ from exp002_ansatz import Ansatz, two_qubit_gates  # noqa: E402
 
 problem = run.problem
 ANGLES = np.array([0.7, 1.3, 1.1, 0.4])  # two cost angles, then two mixer angles
+RESULTS_PATH = EXP_DIR / "results.json"
+BEST_PROTOCOL = "linear-extrap"
+BEST = f"{BEST_PROTOCOL}/p3"  # shown in the smaller tables of the report
 
 
 def small_instance(n: int, seed: int = 5) -> problem.Instance:
@@ -137,8 +141,8 @@ class CircuitTests(unittest.TestCase):
         for block in shortcuts:
             for state in ((np.arange(1 << qubits), full), (few, full[few])):
                 expected = dense_run(to_dense(state, qubits), block.gates)
-                np.testing.assert_allclose(to_dense(noise.apply_shortcut(state, block.shortcut), qubits), expected, atol=1e-12)
-                np.testing.assert_allclose(to_dense(noise.evolve(state, [block]), qubits), expected, atol=1e-12)
+                for result in (noise.apply_shortcut(state, block.shortcut), noise.evolve(state, [block])):
+                    np.testing.assert_allclose(to_dense(result, qubits), expected, atol=1e-12)
             if block.parts:
                 self.assertEqual(tuple(all_gates(block.parts)), block.gates)
 
@@ -195,6 +199,22 @@ class NoiseTests(unittest.TestCase):
         np.testing.assert_allclose(weights @ distribution, mean, atol=1e-10)
         self.assertAlmostEqual(float(mean[3]), 1.0, places=9)  # probability is conserved
         self.assertLess(float(mean[0]), 0.95)  # noise does leave the valid subspace
+
+    def test_single_errors_add_up_to_the_exact_slope(self):
+        """At small rates the loss is the sum over every single error, which random samples only estimate."""
+        blocks = circuit.qaoa_blocks(small_instance(3), np.array([0.7, 1.1]), True)
+        valid = np.zeros((1, 512))
+        valid[0, assignment_indices(3)] = 1.0
+        simulator, slope = noise.Trajectories(blocks, all_zero_state(), valid), 0.0
+        for numbers, paulis, share in ((simulator.two, 15, 1.0), (simulator.one, 3, 0.1)):
+            for number, code in itertools.product(numbers, range(1, paulis + 1)):
+                first = noise.bisect_right(simulator.begins, number) - 1
+                state = noise.evolve(simulator.saved[first], blocks[first:], simulator.begins[first], {number: code})
+                slope += share / paulis * float(simulator.measure(state)[2][0] - simulator.ideal[2][0])
+        step = 1e-5
+        kept = [float(valid[0] @ noise.exact_distribution(10, [(blocks, k * step)])) for k in (0, 1, 2)]
+        exact = (4 * kept[1] - 3 * kept[0] - kept[2]) / (2 * step)  # second-order one-sided difference
+        self.assertTrue(math.isclose(slope, exact, rel_tol=1e-5), (slope, exact))
 
     def test_readout_error_flips_each_bit_independently(self):
         values, channel = np.random.default_rng(4).random(8), np.array([[0.9, 0.1], [0.1, 0.9]])
@@ -450,6 +470,245 @@ class ScoringTests(unittest.TestCase):
                         run.main(arguments)
                     self.assertEqual(raised.exception.code, 2)
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+
+
+def noise_cell(summary: dict, name: str, n: int, *setting) -> dict:
+    """``setting`` is (with state preparation, CX error, readout error)."""
+    return run.pick(summary["quantum"][name]["part_b"][str(n)]["noise"], *setting)
+
+
+def report_tables(summary: dict) -> list[str]:
+    """Results tables for EXP-003.md, generated from the receipts so the report cannot drift from them."""
+    quantum, classical = summary["quantum"], summary["classical"]
+    labels = {"local_search": "local search", "tabu": "tabu search"}
+
+    def table(header: list[str], rows: list[list[str]]) -> str:
+        return "\n".join("| " + " | ".join(row) + " |" for row in (header, ["---"] * len(header), *rows))
+
+    def seconds(value: float) -> str:
+        return f"{1000 * value:.2g} ms" if value < 0.1 else f"{value:.2g} s" if value < 10 else f"{value:.0f} s"
+
+    part_a, part_b = [], []
+    for name, entry in quantum.items():
+        part_a.append([f"`{name}`"])
+        for cell in (entry["part_a"][str(n)] for n in run.PART_A_SIZES):
+            part_a[-1].append(f"{cell['median_shots']:,.0f}")
+            for method in run.METHODS:
+                low, high = cell["ratio"][method]["interval_95"]
+                part_a[-1].append(f"{cell['ratio'][method]['median']:.2f} [{low:.2f}, {high:.2f}]")
+        part_b.append([f"`{name}`"])
+        for n in run.PART_B_SIZES:
+            cell = noise_cell(summary, name, n, True, run.PRIMARY_CX_ERROR, run.PRIMARY_READOUT_ERROR)
+            part_b[-1].append(f"{100 * cell['feasible_rate']:.1f}%")
+            part_b[-1] += [f"{cell['ratio'][method]['median']:.2f}" for method in run.METHODS]
+
+    def header(sizes: tuple[int, ...], first: str) -> list[str]:
+        return [f"n = {n}, {what}" for n in sizes for what in (first, *labels.values())]
+
+    valid, bound = [], []
+    for n, depth in itertools.product(run.PART_B_SIZES, run.DEPTHS):
+        name, readout = f"{BEST_PROTOCOL}/p{depth}", run.PRIMARY_READOUT_ERROR
+        for prepare, label in ((False, "layers only"), (True, "with preparation")):
+            cells = [noise_cell(summary, name, n, prepare, error, readout) for error in run.CX_ERRORS]
+            rates = [f"{100 * cell['feasible_rate']:.1f}%" for cell in cells]
+            valid.append([f"n = {n}, p = {depth}, {label}", f"{cells[0]['median_cx']:,.0f}", *rates])
+        sweeps = [[noise_cell(summary, name, n, True, e, r) for e in run.CX_ERRORS[1:]] for r in run.READOUT_ERRORS]
+        for label, cells, key in (
+            ("bound", sweeps[0], "check_5_survival"),
+            ("gate errors", sweeps[0], "optimum_kept"),
+            ("gate and readout errors", sweeps[1], "optimum_kept"),
+        ):
+            bound.append([f"n = {n}, p = {depth}, {label}", *(f"{100 * cell[key]:.1f}%" for cell in cells)])
+
+    sizes = [str(n) for n in (*run.PART_B_SIZES, *run.PART_A_SIZES)]
+    reference = [
+        [f"{label.capitalize()}, assignments", *(f"{classical[n][method]:,g}" for n in sizes)]
+        for method, label in labels.items()
+    ]
+    for solver, label in (("enumeration", "Enumeration"), ("highs", "HiGHS"), ("cpsat", "CP-SAT")):
+        rows = [classical[n][solver] for n in sizes]
+        times = [f"{seconds(row['median_time_s'])} ({seconds(row['median_cpu_s'])})" for row in rows]
+        reference.append([f"{label}, wall time (CPU time)", *times])
+        if solver != "enumeration":
+            proven = [f"{row['proven_optimal']} of {classical[n]['instances']}" for n, row in zip(sizes, rows)]
+            reference.append([f"{label}, optimum proven in 60 s", *proven])
+    errors = ["0", *(f"{error:.0e}".replace("e-0", "e-") for error in run.CX_ERRORS[1:])]
+    return [
+        table(["Median ratio [95% interval]", *header(run.PART_A_SIZES, "shots")], part_a),
+        table(["At the target error rates", *header(run.PART_B_SIZES, "valid shots")], part_b),
+        table(["Valid shots by CX error rate", "CX gates", *errors], valid),
+        table(["Probability of the optimum kept, by CX error rate", *errors[1:]], bound),
+        table(["Median per instance", *(f"n = {n}" for n in sizes)], reference),
+    ]
+
+
+def without_times(value):
+    if isinstance(value, dict):
+        return {key: without_times(item) for key, item in value.items() if key not in ("time_s", "cpu_s")}
+    return [without_times(item) for item in value] if isinstance(value, list) else value
+
+
+class ReceiptTests(unittest.TestCase):
+    """The committed results must follow from the frozen inputs, and the report must match them.
+
+    By default the replays recompute a sample. EXP003_FULL_REPLAY=1 recomputes every recorded number except
+    solver timings, which takes hours.
+    """
+
+    full = os.environ.get("EXP003_FULL_REPLAY") == "1"
+
+    @classmethod
+    def setUpClass(cls):
+        paths = {"tuning": run.TUNING_PATH, "part-a": run.PART_A_PATH, "part-b": run.PART_B_PATH, "score": RESULTS_PATH}
+        cls.raw = {stage: path.read_bytes() for stage, path in paths.items()}
+        cls.receipts = {stage: json.loads(raw) for stage, raw in cls.raw.items()}
+        cls.tuning, cls.summary = cls.receipts["tuning"], cls.receipts["score"]["summary"]
+        cls.report = (EXP_DIR.parent / "EXP-003.md").read_text(encoding="utf-8")
+
+    def cases(self, sizes, sample: int):
+        """(place within its size, instance, record); the place is part of every random seed."""
+        records = {row["id"]: row for stage in ("part-a", "part-b") for row in self.receipts[stage]["records"]}
+        for suite in run.load_evaluation(sizes).values():
+            for index, instance in enumerate(suite[: None if self.full else sample]):
+                yield index, instance, records[instance.instance_id]
+
+    def assert_same(self, actual, expected, label=""):
+        """Equal, except that floats may differ by the rounding seen between machines."""
+        if isinstance(expected, dict):
+            self.assertEqual(actual.keys(), expected.keys(), label)
+            for key in expected:
+                self.assert_same(actual[key], expected[key], f"{label}/{key}")
+        elif isinstance(expected, list):
+            self.assertEqual(len(actual), len(expected), label)
+            for place, pair in enumerate(zip(actual, expected)):
+                self.assert_same(*pair, f"{label}/{place}")
+        elif isinstance(expected, float):
+            self.assertTrue(math.isclose(actual, expected, rel_tol=1e-7, abs_tol=1e-12), (label, actual, expected))
+        else:
+            self.assertEqual(actual, expected, label)
+
+    def test_report_cites_the_exact_inputs_and_outputs(self):
+        digests = {stage: problem.sha256_bytes(raw) for stage, raw in self.raw.items()}
+        for digest in (*digests.values(), run.INSTANCES_SHA256, run.UPSTREAM_TUNING_SHA256):
+            self.assertIn(digest, self.report)
+        folders = dict.fromkeys(run.SOURCE_FILES, EXP_DIR) | dict.fromkeys(run.UPSTREAM_FILES, run.EXP002_DIR)
+        current = {name: problem.sha256_bytes((folder / name).read_bytes()) for name, folder in folders.items()}
+        for stage, receipt in self.receipts.items():
+            self.assertEqual((receipt["experiment_id"], receipt["stage"]), ("EXP-003", stage))
+            source = receipt["provenance"]
+            self.assertFalse(source["git_uncommitted_changes"], stage)
+            self.assertIn(source["git_commit"], self.report)
+            self.assertEqual(source["source_sha256"], current, stage)
+            self.assertEqual(source["instances_sha256"], run.INSTANCES_SHA256)
+            self.assertEqual(source["upstream_tuning_sha256"], run.UPSTREAM_TUNING_SHA256)
+        for stage in ("part-a", "part-b"):
+            self.assertEqual(self.receipts[stage]["tuning_sha256"], digests["tuning"])
+        inputs = {"part_a": digests["part-a"], "part_b": digests["part-b"]}
+        self.assertEqual(self.receipts["score"]["inputs_sha256"], inputs)
+
+    def test_tabu_choice_follows_from_the_recorded_and_replayed_budgets(self):
+        grid = self.tuning["tabu"]["grid"]
+        self.assertEqual([{key: row[key] for key in ("tenure", "patience", "rule")} for row in grid], run.tabu_grid())
+        for row in (self.tuning["local_search"], *grid):
+            self.assertAlmostEqual(row["score"], float(np.mean(np.log(list(row["median_candidates"].values())))))
+        best = min(range(len(grid)), key=lambda place: grid[place]["score"])
+        self.assertEqual(self.tuning["tabu"]["chosen"], run.tabu_grid()[best])
+        for n in problem.SIZES if self.full else problem.SIZES[:1]:
+            budgets = [run.tuning_budgets((n, index)) for index in range(problem.TUNING_PER_SIZE)]
+            recorded = [row["median_candidates"][str(n)] for row in (self.tuning["local_search"], *grid)]
+            self.assertEqual(np.median(budgets, axis=0).tolist(), recorded)
+
+    def test_summary_decision_and_tables_follow_from_the_records(self):
+        records = [self.receipts[stage]["records"] for stage in ("part-a", "part-b")]
+        self.assert_same(run.summarize(*records), self.summary)
+        decision = run.decide(self.summary)
+        self.assertEqual(self.receipts["score"]["decision_rule_outcome"], decision)
+        self.assertTrue(f"- **Project decision:** {decision}\n" in self.report, decision)
+        for table in report_tables(self.summary):
+            self.assertTrue(table in self.report, f"not in the report:\n{table}")
+
+    def test_numbers_in_the_text_follow_from_the_records(self):
+        """The key sentences are rebuilt from the receipts, so the prose cannot drift from them either."""
+        quantum, records = self.summary["quantum"], self.receipts["part-a"]["records"]
+        best = quantum[BEST]
+        local, tabu = ([best["part_a"][n]["ratio"][m]["median"] for n in ("9", "10")] for m in run.METHODS)
+        noisy = [best["projection"][n]["measured"][0] for n in ("9", "10")]
+        self.assertEqual([row["cx_error"] for row in noisy], [run.PRIMARY_CX_ERROR] * 2)
+        noisy = [row["local_search"] for row in noisy]
+        gates = [best["part_a"][n]["median_cx"] for n in ("9", "10")]
+
+        def spread(key):
+            tables = [entry["part_b"][n]["noise"] for entry in quantum.values() for n in ("3", "4")]
+            values = [cell[key] for table in tables for cell in table if key in cell]
+            return f"{min(values):.2f} to {max(values):.2f}"
+
+        rows = [row for row in self.receipts["part-b"]["records"] if row["n"] == 3]
+        perfect = [run.ratios([1.0] * len(rows), p, rows)["local_search"]["median"] for p in run.DEPTHS]
+        self.assertGreater(min(perfect), run.base.MAX_CANDIDATE_RATIO)  # Part B was impossible to pass
+        part_a = [cell for entry in quantum.values() for cell in entry["part_a"].values()]
+        self.assertEqual({cell["ratio"]["tabu"]["instances_within"] for cell in part_a}, {0})  # none of 40 instances
+        fewer = []
+        for n in run.PART_A_SIZES:
+            rows = [row for row in records if row["n"] == n]
+            shots = [run.candidates_to_99(row["quantum"][BEST]["p_optimum"]) for row in rows]
+            budgets = [row["search"]["tabu"]["candidates_to_99"] for row in rows]
+            fewer.append(sum(4 * count < budget for count, budget in zip(shots, budgets)))
+        self.assertEqual(fewer[0], fewer[1])
+        found = {
+            solver: sum(row["exact"][solver]["objective"] == row["optimum"] for row in records if row["n"] == 10)
+            for solver in ("highs", "cpsat")
+        }
+        for phrase in (
+            f"{local[0]:.2f} and {local[1]:.2f} against local search",
+            f"{tabu[0]:.2f} and {tabu[1]:.2f} against tabu search",
+            f"fewer candidates than tabu search on {fewer[0]} of the 20 instances at each size",
+            f"{tabu[0] / 4:.2f} at `n = 9` and {tabu[1] / 4:.2f} at `n = 10`",  # one candidate per shot, not p + 1
+            f"from {local[0]:.2f} to {noisy[0]:.1f} at `n = 9` and from {local[1]:.2f} to {noisy[1]:.0f} at `n = 10`",
+            f"{gates[0]:,.0f} and {gates[1]:,.0f} CX gates",
+            f"loss exponent {spread('optimum_loss_exponent')}",
+            f"loss exponent {spread('feasible_loss_exponent')}",
+            f"would score {perfect[0]:.2f} at `p = 2` and {perfect[1]:.2f} at `p = 3`",
+            f"HiGHS found the optimum on {found['highs']} of 20 instances and CP-SAT on {found['cpsat']}",
+        ):
+            self.assertTrue(phrase in self.report, f"not in the report: {phrase}")
+
+    def test_both_noise_engines_agree_over_the_whole_run(self):
+        check = self.summary["cross_check_n3"]
+        self.assertEqual(check["comparisons"], 10 * 4 * 8 * 2)
+        self.assertLess(abs(check["mean"]), 0.25)
+        self.assertTrue(0.8 < check["root_mean_square"] < 1.2, check)
+        self.assertLess(check["largest"], 5.0)
+
+    def test_recorded_solutions_are_valid_and_optimal(self):
+        for _, instance, record in self.cases(run.PART_B_SIZES + run.PART_A_SIZES, 20):
+            for solver, solution in record["exact"].items():
+                self.assertEqual(sorted(solution["tasks"]), list(range(instance.n)))
+                self.assertEqual(problem.objective(instance, solution["tasks"]), solution["objective"])
+                if solution["proven"]:
+                    self.assertEqual(solution["objective"], record["optimum"], (record["id"], solver))
+            self.assertIs(record["exact"]["enumeration"]["proven"], True)
+            if instance.n < 10 or self.full:
+                costs = problem.assignment_costs(instance, problem.permutation_states(instance.n))
+                self.assertEqual(record["optimum"], int(costs.min()))
+
+    def test_part_a_circuits_replay(self):
+        for index, instance, record in self.cases(run.PART_A_SIZES if self.full else (9,), 1):
+            replay = json.loads(json.dumps(run.run_extrapolated(instance, index, self.tuning["angles"])))
+            self.assert_same(without_times(replay), without_times({key: record[key] for key in replay}), record["id"])
+
+    def test_part_b_noise_replays(self):
+        for index, instance, record in self.cases(run.PART_B_SIZES, 1):
+            for place, (name, angles) in enumerate(self.tuning["angles"].items(), 1):
+                if self.full or place == instance.n - 2:  # another configuration at each size
+                    replay = run.noisy_cells((instance.n, index, place, name, angles[str(instance.n)]))
+                    self.assert_same(without_times(replay), without_times(record["quantum"][name]), record["id"])
+
+    def test_search_budgets_replay(self):
+        for sizes, sample in ((run.PART_B_SIZES, 10), (run.PART_A_SIZES if self.full else (9,), 1)):
+            for index, instance, record in self.cases(sizes, sample):
+                replay = run.evaluation_budgets((instance.n, index, self.tuning["tabu"]["chosen"]))
+                self.assertEqual(replay, record["search"], record["id"])
 
 
 if __name__ == "__main__":

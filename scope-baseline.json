@@ -12,10 +12,14 @@
     "experiments/EXP-002/results.json": "78911d13f2e500bbfdf395378394e6a351dfed1d4c443996775d6ab97587dd24",
     "experiments/EXP-002/robustness.json": "bf019ddfd0128012069bad94447480de781a9088d799e2713befeca71213e6ba",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
-    "experiments/EXP-003/instances.json": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05"
+    "experiments/EXP-003/instances.json": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05",
+    "experiments/EXP-003/part_a.json": "5b1ee44964a0fb3dc595fba690bccc099fcea41944c8d273695e952ee87c3e40",
+    "experiments/EXP-003/part_b.json": "4184b4cbcbfa593dbd588a5ba0297e4b2df70855d47282fa9fb1e02a9dd7df3b",
+    "experiments/EXP-003/results.json": "72a971389d9f208403444865b84378de5cf6321213cac2e1d05587c8299c7d1a",
+    "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23"
   },
-  "generated_at_utc": "2026-12-28",
-  "head_commit_at_generation": "520e6ebd247072c0cb13e46a77721c459a3e683e",
+  "generated_at_utc": "2026-12-29",
+  "head_commit_at_generation": "598d3b162f3127e86b53b3df52fa20798196fb15",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -30,7 +34,7 @@
     "EXP-003": {
       "execution": "noisy simulator",
       "project": "robotics-assignment-qubo",
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -52,12 +56,12 @@
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "0b26a2322b29c302d08d0a988025683edcd0aae308d7a71db9b6f47794eb1248",
+    "CANDIDATES.md": "36abce3862cac6623b7dd15d96b7dced950a646f4a5a49b718029c8cbccd1972",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "90173e24b6c0a6afc302b85efa7a966102496c8495752a0f0919dca4a994c0e0",
+    "EXPERIMENTS.md": "9b9363338fcd81e34ba316269ac0b46351378ac9f5af379fae962a5b28aefa70",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "ff131c5adbc705e379a2e4091252ddd212b47168347d767ec93e07a440b677dd",
-    "ROADMAP.md": "cb46ce78b43f073716d73a47ca36388450e9ad680fd08e1353c5345cee7a5757",
+    "README.md": "8ac41e11ce7474598c8325baa9ef0ce48cb3e0139a25b2d3a027293bd7d05029",
+    "ROADMAP.md": "82134c5760a483dcf033b0b84a3cc284ec8e2351b0ef7bb210ca298d6dd652ab",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -76,14 +80,18 @@
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
     "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
-    "experiments/EXP-003.md": "397ca8aa996904dd975f92e3cf25220180554043eba23d46db3d7c867f2cac0e",
+    "experiments/EXP-003.md": "0a5b72afaa228d430a44975f61d8df66597c614dd1395288875f1121c8af041b",
     "experiments/EXP-003/exp003_circuit.py": "1f03ac2034c519cdaf04b27e225f58a6a3c6b8b488f8f576ed6c500e9d6d9710",
     "experiments/EXP-003/exp003_noise.py": "c16aa8cf974cba7e8a1baf7061fc85769f89cab05621a4368a1cb18214e353ff",
     "experiments/EXP-003/exp003_search.py": "b069273e14c850173191dde53cbdcebe1d581bd252b4e77686249411751804e7",
     "experiments/EXP-003/instances.json": "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05",
+    "experiments/EXP-003/part_a.json": "5b1ee44964a0fb3dc595fba690bccc099fcea41944c8d273695e952ee87c3e40",
+    "experiments/EXP-003/part_b.json": "4184b4cbcbfa593dbd588a5ba0297e4b2df70855d47282fa9fb1e02a9dd7df3b",
     "experiments/EXP-003/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
+    "experiments/EXP-003/results.json": "72a971389d9f208403444865b84378de5cf6321213cac2e1d05587c8299c7d1a",
     "experiments/EXP-003/run_exp003.py": "6b50b55ffbd7c0af1527fb3d1b04af14869f4868e7fb03a535336bf420ac3912",
-    "experiments/EXP-003/test_exp003.py": "00124d54d8de5156e8429fbe44ad85ef153db9d9c29e73d7f5c2a79e4625ba85",
+    "experiments/EXP-003/test_exp003.py": "3b138c156eb30e6ed2eaca4bad9ffdcf15247cae0abae549a3c9985908dba148",
+    "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
@@ -168,8 +176,12 @@
       "verdict": "worked-no-advantage"
     },
     "experiments/EXP-003.md": {
-      "change_decision_length": 7,
+      "change_decision_length": 386,
       "claimed_hashes": [
+        "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
+        "4184b4cbcbfa593dbd588a5ba0297e4b2df70855d47282fa9fb1e02a9dd7df3b",
+        "5b1ee44964a0fb3dc595fba690bccc099fcea41944c8d273695e952ee87c3e40",
+        "72a971389d9f208403444865b84378de5cf6321213cac2e1d05587c8299c7d1a",
         "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
         "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
         "b696b327ce595cb9e7d1b4ffed6c9c6510527292873a94161af6cb4edca89e05"
@@ -186,13 +198,13 @@
         "Decision"
       ],
       "human_review": "not reviewed",
-      "limitations_length": 506,
+      "limitations_length": 1321,
       "preregistered_text": {
         "Hypothesis": "Swap-mixer QAOA at depth p = 2 or 3 using frozen angles extrapolated strictly from `EXP-002` (`n = 4..8`, zero target-size tuning) maintains a median stricter-accounting candidate ratio `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10`, and retains `>= 50%` raw feasible shots and stricter-accounting ratio `<= 0.50` under full-qubit depolarizing gate noise at two-qubit error rate `p_2q = 1e-4`.",
         "Success threshold": "One frozen `(protocol, depth)` configuration meets all primary conditions simultaneously: (1) under stricter accounting (each depth-p shot counts as `p + 1` evaluations; classical search counts distinct scored assignments without repeats), the median QAOA-to-classical candidate ratio for a 99% chance of an optimum is `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` using only angles extrapolated from `EXP-002` `tuning.json`; and (2) under full-qubit noisy circuit simulation at `n = 3` (10 qubits) and `n = 4` (17 qubits) with two-qubit depolarizing error `p_2q = 1e-4`, single-qubit error `p_1q = 1e-5`, and readout error `p_ro = 1e-3`, raw shot feasibility remains `>= 50%` and the noisy stricter-accounting ratio stays `<= 0.50` (including the state-preparation error budget)."
       },
-      "project_decision": "unknown",
-      "sha256": "397ca8aa996904dd975f92e3cf25220180554043eba23d46db3d7c867f2cac0e",
+      "project_decision": "defer",
+      "sha256": "0a5b72afaa228d430a44975f61d8df66597c614dd1395288875f1121c8af041b",
       "thresholds": [
         "Median QAOA (`(p + 1) * shots_99`) / classical distinct-evaluated candidates `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` (Part A) and at `p_2q = 1e-4` on `n = 3, 4` (Part B)",
         "`>= 50%` of raw shots remain valid bijective assignments at `p_2q = 1e-4`, `p_1q = 1e-5`, `p_ro = 1e-3` at `n = 3` and `n = 4`, including state-preparation noise",
@@ -201,7 +213,7 @@
         "`<= 0.00 USD` marginal provider cost",
         "Cross-seed std of suite-mean optimality gap `<= 0.5` percentage points across `5` seeds with `100%` per-run instance validity"
       ],
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "schema_version": 1,
@@ -630,7 +642,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-003/test_exp003.py": {
-      "assertions": 69,
+      "assertions": 110,
       "methods": [
         "test_gate_level_circuit_equals_the_exp002_simulator",
         "test_cx_counts_extend_the_exp002_count_by_the_state_preparation",
@@ -639,6 +651,7 @@
         "test_density_matrix_engine_equals_explicit_error_sums",
         "test_errors_act_right_after_their_gate",
         "test_trajectories_agree_with_the_density_matrix",
+        "test_single_errors_add_up_to_the_exact_slope",
         "test_readout_error_flips_each_bit_independently",
         "test_noisy_cells_are_reproducible_and_exact_without_noise",
         "test_local_search_counts_like_the_exp002_no_repeat_search",
@@ -655,7 +668,16 @@
         "test_three_robots_leave_no_room_for_the_part_b_ratio",
         "test_partial_or_mismatched_receipts_cannot_be_scored",
         "test_all_stages_run_end_to_end_on_throwaway_data",
-        "test_cli_never_overwrites_output"
+        "test_cli_never_overwrites_output",
+        "test_report_cites_the_exact_inputs_and_outputs",
+        "test_tabu_choice_follows_from_the_recorded_and_replayed_budgets",
+        "test_summary_decision_and_tables_follow_from_the_records",
+        "test_numbers_in_the_text_follow_from_the_records",
+        "test_both_noise_engines_agree_over_the_whole_run",
+        "test_recorded_solutions_are_valid_and_optimal",
+        "test_part_a_circuits_replay",
+        "test_part_b_noise_replays",
+        "test_search_budgets_replay"
       ],
       "skip_markers": 0
     },
