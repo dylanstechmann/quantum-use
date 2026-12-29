@@ -673,6 +673,24 @@ class ReceiptTests(unittest.TestCase):
         ):
             self.assertTrue(phrase in self.report, f"not in the report: {phrase}")
 
+    def test_projection_includes_state_preparation_and_readout_error(self):
+        """Recomputed from the raw records, because the report states what the projection covers."""
+        projection = self.summary["quantum"][BEST]["projection"]
+        for n in run.PART_A_SIZES:
+            rows, projected = [row for row in self.receipts["part-a"]["records"] if row["n"] == n], []
+            for row in rows:
+                cell = row["quantum"][BEST]
+                gates = cell["cx_layers"] + circuit.preparation_cx(n)
+                kept = (1 - 1e-4) ** (projection["exponent"] * gates) * (1 - 1e-3) ** (n * n)
+                shots = run.candidates_to_99(cell["p_optimum"] * kept)
+                projected.append(4 * shots / row["search"]["local_search"]["candidates_to_99"])
+            self.assertAlmostEqual(float(np.median(projected)), projection[str(n)]["measured"][0]["local_search"])
+        for phrase in (
+            "a CX error rate of `1e-4` and a readout error of `1e-3` would raise the ratio",
+            "CX gates before state preparation, which the projection includes",
+        ):
+            self.assertTrue(phrase in self.report, f"not in the report: {phrase}")
+
     def test_both_noise_engines_agree_over_the_whole_run(self):
         check = self.summary["cross_check_n3"]
         self.assertEqual(check["comparisons"], 10 * 4 * 8 * 2)

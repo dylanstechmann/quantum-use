@@ -19,7 +19,7 @@
     "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23"
   },
   "generated_at_utc": "2026-12-29",
-  "head_commit_at_generation": "598d3b162f3127e86b53b3df52fa20798196fb15",
+  "head_commit_at_generation": "bd308a6e13504b6cc8520853d17ee01faa929b5f",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -60,7 +60,7 @@
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "9b9363338fcd81e34ba316269ac0b46351378ac9f5af379fae962a5b28aefa70",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "8ac41e11ce7474598c8325baa9ef0ce48cb3e0139a25b2d3a027293bd7d05029",
+    "README.md": "2cc46fd080779b59baf80826f3e342d4d4656be7cf097c4c2aba0037435a23b7",
     "ROADMAP.md": "82134c5760a483dcf033b0b84a3cc284ec8e2351b0ef7bb210ca298d6dd652ab",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
@@ -80,7 +80,7 @@
     "experiments/EXP-002/run_exp002.py": "0fe7232244b8c6040efb7a148e17f0df3db0a876af46a0fe0543bed6ed970d7c",
     "experiments/EXP-002/test_exp002.py": "344a7549479fe96936f056bb26c27e5a6230b0ac342485b9835992bc422c94a7",
     "experiments/EXP-002/tuning.json": "b5026b4ab89d80e6d7504dd17af6b36b942cd2d4572ce17757c507971d75414d",
-    "experiments/EXP-003.md": "0a5b72afaa228d430a44975f61d8df66597c614dd1395288875f1121c8af041b",
+    "experiments/EXP-003.md": "d7a8e49642d93b9e9576c8bce7094ec45ad26853cc1c09fd58f2f773d1bf0b0b",
     "experiments/EXP-003/exp003_circuit.py": "1f03ac2034c519cdaf04b27e225f58a6a3c6b8b488f8f576ed6c500e9d6d9710",
     "experiments/EXP-003/exp003_noise.py": "c16aa8cf974cba7e8a1baf7061fc85769f89cab05621a4368a1cb18214e353ff",
     "experiments/EXP-003/exp003_search.py": "b069273e14c850173191dde53cbdcebe1d581bd252b4e77686249411751804e7",
@@ -90,7 +90,7 @@
     "experiments/EXP-003/requirements.txt": "b2fd1a4b7584795ade17c3aa7cba3cfe742bada7afdba99650c76ba15be2c5a3",
     "experiments/EXP-003/results.json": "72a971389d9f208403444865b84378de5cf6321213cac2e1d05587c8299c7d1a",
     "experiments/EXP-003/run_exp003.py": "6b50b55ffbd7c0af1527fb3d1b04af14869f4868e7fb03a535336bf420ac3912",
-    "experiments/EXP-003/test_exp003.py": "3b138c156eb30e6ed2eaca4bad9ffdcf15247cae0abae549a3c9985908dba148",
+    "experiments/EXP-003/test_exp003.py": "24cd6184d3a38dba6f48ca4d8e074c2ef9c4f2bacd8fb05a095466c01d2ca729",
     "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
@@ -204,7 +204,7 @@
         "Success threshold": "One frozen `(protocol, depth)` configuration meets all primary conditions simultaneously: (1) under stricter accounting (each depth-p shot counts as `p + 1` evaluations; classical search counts distinct scored assignments without repeats), the median QAOA-to-classical candidate ratio for a 99% chance of an optimum is `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` using only angles extrapolated from `EXP-002` `tuning.json`; and (2) under full-qubit noisy circuit simulation at `n = 3` (10 qubits) and `n = 4` (17 qubits) with two-qubit depolarizing error `p_2q = 1e-4`, single-qubit error `p_1q = 1e-5`, and readout error `p_ro = 1e-3`, raw shot feasibility remains `>= 50%` and the noisy stricter-accounting ratio stays `<= 0.50` (including the state-preparation error budget)."
       },
       "project_decision": "defer",
-      "sha256": "0a5b72afaa228d430a44975f61d8df66597c614dd1395288875f1121c8af041b",
+      "sha256": "d7a8e49642d93b9e9576c8bce7094ec45ad26853cc1c09fd58f2f773d1bf0b0b",
       "thresholds": [
         "Median QAOA (`(p + 1) * shots_99`) / classical distinct-evaluated candidates `<= 0.50` against both no-repeat local search and tabu search at `n = 9` and `n = 10` (Part A) and at `p_2q = 1e-4` on `n = 3, 4` (Part B)",
         "`>= 50%` of raw shots remain valid bijective assignments at `p_2q = 1e-4`, `p_1q = 1e-5`, `p_ro = 1e-3` at `n = 3` and `n = 4`, including state-preparation noise",
@@ -642,7 +642,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-003/test_exp003.py": {
-      "assertions": 110,
+      "assertions": 112,
       "methods": [
         "test_gate_level_circuit_equals_the_exp002_simulator",
         "test_cx_counts_extend_the_exp002_count_by_the_state_preparation",
@@ -673,6 +673,7 @@
         "test_tabu_choice_follows_from_the_recorded_and_replayed_budgets",
         "test_summary_decision_and_tables_follow_from_the_records",
         "test_numbers_in_the_text_follow_from_the_records",
+        "test_projection_includes_state_preparation_and_readout_error",
         "test_both_noise_engines_agree_over_the_whole_run",
         "test_recorded_solutions_are_valid_and_optimal",
         "test_part_a_circuits_replay",
