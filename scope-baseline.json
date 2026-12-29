@@ -16,10 +16,20 @@
     "experiments/EXP-003/part_a.json": "5b1ee44964a0fb3dc595fba690bccc099fcea41944c8d273695e952ee87c3e40",
     "experiments/EXP-003/part_b.json": "4184b4cbcbfa593dbd588a5ba0297e4b2df70855d47282fa9fb1e02a9dd7df3b",
     "experiments/EXP-003/results.json": "72a971389d9f208403444865b84378de5cf6321213cac2e1d05587c8299c7d1a",
-    "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23"
+    "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas4_jw.json": "3f352c06ea620542efe625ae64ffc5262719e0638075f85060cebb56bdb2f583",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas6_jw.json": "740c40369a6d26dd16a2fc0a51bf40df5a6954d9f756dc0294add3f232509531",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas8_jw.json": "5301d4ca60ac54e484161bd41c32eb56b13a09aab300d0b3245004dde2e2a033",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas4_jw.json": "26438be8713285c0180f5b0c3e456b20d1e20813af8fbcf189a1dc60bb92f076",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas6_jw.json": "866e94d586f6518b128b9e797f8406eb0d0bbe8fdf508c214cd48ab6bdfa6620",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas8_jw.json": "c1369bf9498cea82ce10f8d02a5bf0295d09254f778a0ca4c3e50179c53a25b3",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas4_jw.json": "ffff4293b8eea4be06226baa854ec2a6af3ef12d1f589eec898d267fb6711f41",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas6_jw.json": "398909308ad5804056ddb80ccc3b0fee1d6b03e686cdebd3b1f78f81ee18c9cd",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8_jw.json": "6a8e5dc212de118b43f8624b166a54d5dfa9b119516eafefdb91aafc1a1f9206",
+    "experiments/EXP-004/tier0_baseline.json": "06c11fb9a37a83e7fca9e02152bf558519ecabf1418ad6ed131062fa890ea751"
   },
   "generated_at_utc": "2026-12-29",
-  "head_commit_at_generation": "4fc5ba6d7de620a99d4553a121491863294a084b",
+  "head_commit_at_generation": "86ebe0c6776063cde9a4686d841df5335d1f5340",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -35,6 +45,11 @@
       "execution": "noisy simulator",
       "project": "robotics-assignment-qubo",
       "verdict": "worked-no-advantage"
+    },
+    "EXP-004": {
+      "execution": "noisy simulator",
+      "project": "regen-workbench-cu2o2-model",
+      "verdict": "planned"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -51,17 +66,17 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "bbbfc19e1a23b2bc84f1e0b6fc2bd488febdda54bb3994dd4761dc0bbdabfbcb",
+    ".github/workflows/validate.yml": "62a7b27307a27101f74d9a3e1aa221fd986b540a7d327ffd5422cb3ae8f1621f",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "36abce3862cac6623b7dd15d96b7dced950a646f4a5a49b718029c8cbccd1972",
+    "CANDIDATES.md": "98965229f5eebecd8332ab8b1efc421beafe6066bdcd4f8e35fad5d3734be6f4",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "9b9363338fcd81e34ba316269ac0b46351378ac9f5af379fae962a5b28aefa70",
+    "EXPERIMENTS.md": "6467ef635ec7a9fe4ae77011cf5ed30c146981f348c802628ad1a234ce7d9547",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "5151fd558555f830079cb23944d22736c4c3fe58ab2a33dc9c286754a985ea89",
-    "ROADMAP.md": "82134c5760a483dcf033b0b84a3cc284ec8e2351b0ef7bb210ca298d6dd652ab",
+    "README.md": "593f41d4ac99d27c06684141284a0aea37e8b3233c55d33f51f8c23c6c137cce",
+    "ROADMAP.md": "82b3ac83449f30ab874d29362722257873cca248220545a208dd42a94053ae04",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -92,6 +107,30 @@
     "experiments/EXP-003/run_exp003.py": "6b50b55ffbd7c0af1527fb3d1b04af14869f4868e7fb03a535336bf420ac3912",
     "experiments/EXP-003/test_exp003.py": "2308c04b5780d7cff131634bc29d26d9b5fa5d819f72c6d701053d3b221174ea",
     "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
+    "experiments/EXP-004.md": "600fde13f900f74aeae543442e82184ceafe2fb1a3ac84c352fc79c232fc2baf",
+    "experiments/EXP-004/build_tier0_baseline.py": "ee913854a403980770b70400982afe5f9db63884c5c62e76a1692851102f77ac",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas4.fcidump": "aba84fda92b6461edc5f46400ca8232a73e5c23ad87b0cc170335c0831a11ec0",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas4_jw.json": "3f352c06ea620542efe625ae64ffc5262719e0638075f85060cebb56bdb2f583",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas6.fcidump": "f3ecfc7e074575f2f6dadf555529724cc3b7b4d8330334acd170b2ea405e19c5",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas6_jw.json": "740c40369a6d26dd16a2fc0a51bf40df5a6954d9f756dc0294add3f232509531",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas8.fcidump": "93569a309bfb80e8d54e466670caed51bb5f2a979fedb341f18674b44ce0c3a7",
+    "experiments/EXP-004/hamiltonians/cu2o2_f00_cas8_jw.json": "5301d4ca60ac54e484161bd41c32eb56b13a09aab300d0b3245004dde2e2a033",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas4.fcidump": "2655590c4bafed5c460d0dd773edb8eca7c04f7062ca903a12dd0c88ffc9c8a0",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas4_jw.json": "26438be8713285c0180f5b0c3e456b20d1e20813af8fbcf189a1dc60bb92f076",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas6.fcidump": "6d9e211b0197d7522da28ee16cf141b336049122304f392afe8a44a252b1b8cb",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas6_jw.json": "866e94d586f6518b128b9e797f8406eb0d0bbe8fdf508c214cd48ab6bdfa6620",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas8.fcidump": "bed34dfd0c0c8b84bc936928c8a37ca035f1a58048c0cfe5d4140936f3d15d2e",
+    "experiments/EXP-004/hamiltonians/cu2o2_f05_cas8_jw.json": "c1369bf9498cea82ce10f8d02a5bf0295d09254f778a0ca4c3e50179c53a25b3",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas4.fcidump": "cf044419cc5740da5fa26d44511f4d0dbf408454a8b5e720c9d435ca9b5ca6b2",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas4_jw.json": "ffff4293b8eea4be06226baa854ec2a6af3ef12d1f589eec898d267fb6711f41",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas6.fcidump": "84674bf782120598a34dbdb239e9cc06a3403dcc80830fc4faef4a70ca9514a8",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas6_jw.json": "398909308ad5804056ddb80ccc3b0fee1d6b03e686cdebd3b1f78f81ee18c9cd",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8.fcidump": "bf16c7151e32511030bdc198a214b1686f1502483f4ab516dd7073d9855f103d",
+    "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8_jw.json": "6a8e5dc212de118b43f8624b166a54d5dfa9b119516eafefdb91aafc1a1f9206",
+    "experiments/EXP-004/jw_utils.py": "2109e0aa56588d1afa850eb2937c93c510066de6a13e6342375dae36e5874fdb",
+    "experiments/EXP-004/requirements.txt": "b4675fd63c7b4b44d95b60a3b615fc2ed3b22b07ff76272969c281bb828c9d28",
+    "experiments/EXP-004/test_exp004_tier0.py": "f365bfb960c97e619ea826383bb1ab8531e78312e174d00b632280a39f36dc66",
+    "experiments/EXP-004/tier0_baseline.json": "06c11fb9a37a83e7fca9e02152bf558519ecabf1418ad6ed131062fa890ea751",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
@@ -214,6 +253,39 @@
         "Cross-seed std of suite-mean optimality gap `<= 0.5` percentage points across `5` seeds with `100%` per-run instance validity"
       ],
       "verdict": "worked-no-advantage"
+    },
+    "experiments/EXP-004.md": {
+      "change_decision_length": 7,
+      "claimed_hashes": [
+        "06c11fb9a37a83e7fca9e02152bf558519ecabf1418ad6ed131062fa890ea751",
+        "2109e0aa56588d1afa850eb2937c93c510066de6a13e6342375dae36e5874fdb",
+        "ee913854a403980770b70400982afe5f9db63884c5c62e76a1692851102f77ac"
+      ],
+      "execution_type": "noisy simulator",
+      "headings": [
+        "Record",
+        "Project question and hypothesis",
+        "Method and execution",
+        "Baseline and measurements",
+        "Results",
+        "Decision"
+      ],
+      "human_review": "not reviewed",
+      "limitations_length": 7,
+      "preregistered_text": {
+        "Hypothesis": "Because Tier-0 baselines confirm strong multireference character (`|c0|^2 = 0.55\u20130.87`, `BS-UHF <S^2> = 1.04\u20132.00`, full-basis `T1 = 0.034\u20130.060`) where same-Hamiltonian single-reference active-space `CCSD(T)` misses `1.6 mHa` chemical accuracy on 8 of 9 frozen Hamiltonians (by `2.85\u201310.40 mHa`), ideal and low-noise (`p_2q = 1e-4`) VQE (`UCCSD` and spin-penalized particle-conserving hardware-efficient ansatze) might reach chemical accuracy (`<= 1.6 mHa` vs. active-space `FCI`) on the frozen `8`, `12`, and `16`-qubit Hamiltonians within a realistic shot and runtime budget.",
+        "Success threshold": "On all 3 geometries (`f00`, `f05`, `f10`) for a given active space (`cas4`, `cas6`, `cas8`), a tested VQE protocol must achieve (1) active-space singlet energy error `<= 1.6 mHa` and isomerization-gap error `<= 1.6 mHa` vs. exact `FCI` with `|<S^2>| <= 0.05` at both `p_2q = 0` and realistic depolarizing noise `p_2q = 1e-4` (`p_1q = 1e-5`, readout `1e-3`), (2) `<= 10^6` qubit-wise-commuting grouped shots per energy evaluation and median per-geometry simulator solve time `<= 10x` exact `PySCF` `CASCI` (`<= 2.66 s` on `cas4`, `<= 3.96 s` on `cas6`, `<= 4.57 s` on `cas8`), (3) `<= 0.00 USD` marginal cloud/provider cost on Tier-1 CPU, and (4) cross-seed energy std `<= 0.5 mHa` across 5 seeds with `5/5` seeds within `<= 1.6 mHa` at `p_2q = 1e-4`."
+      },
+      "project_decision": "unknown",
+      "sha256": "600fde13f900f74aeae543442e82184ceafe2fb1a3ac84c352fc79c232fc2baf",
+      "thresholds": [
+        "Active-space singlet energy error `<= 1.6 mHa` on all 3 geometries and `Delta E` error `<= 1.6 mHa` vs. exact `FCI` with `abs(<S^2>) <= 0.05` at both `p_2q = 0` and `p_2q = 1e-4`",
+        "Median per-geometry simulator runtime `<= 10x` `PySCF` `CASCI` (`<= 2.66 / 3.96 / 4.57 s`) and `<= 10^6` grouped shots per energy evaluation, `0 s` queue time",
+        "`<= 0.00 USD` marginal cloud/provider cost on Tier-1 CPU",
+        "Energy std `<= 0.5 mHa` across 5 seeds and `5/5` seeds within `<= 1.6 mHa` at `p_2q = 1e-4`",
+        "Maintain `<= 1.6 mHa` error at `p_2q = 1e-4` (`p_1q = 1e-5`, readout `1e-3`) and quantify QWC shot reduction vs. unoptimized L1 bounds (`2.1e7\u20131.95e8` shots/eval)"
+      ],
+      "verdict": "planned"
     }
   },
   "schema_version": 1,
@@ -589,6 +661,56 @@
         "with_cpu_time",
         "within"
       ]
+    },
+    "experiments/EXP-004/build_tier0_baseline.py": {
+      "cli_flags": [
+        "--hamiltonians-dir",
+        "--receipt"
+      ],
+      "constants": {
+        "FROZEN_CORE_ORBITALS": 10,
+        "HARTREE_TO_KCAL": 627.5094740631,
+        "HARTREE_TO_MHA": 1000.0
+      },
+      "functions": [
+        "build_mol",
+        "build_tier0_baseline",
+        "canonicalize_mo_signs",
+        "compute_isomerization_summary",
+        "cpu_model_name",
+        "cu2o2_atoms",
+        "main",
+        "run_active_space_classical_methods",
+        "run_geometry",
+        "sha256_bytes",
+        "sha256_file",
+        "write_canonical_json"
+      ]
+    },
+    "experiments/EXP-004/jw_utils.py": {
+      "cli_flags": [],
+      "constants": {
+        "_PAULI_CHARS": [
+          "I",
+          "X",
+          "Y",
+          "Z"
+        ]
+      },
+      "functions": [
+        "_jw_ladder",
+        "_mul_pauli_sums",
+        "_mul_pauli_words",
+        "build_fock_sector_matrix",
+        "build_s2_jw",
+        "estimate_qpe_resources",
+        "fock_sector_basis",
+        "hf_bitstring_index",
+        "solve_jw_ground_state",
+        "sparse_str_to_masks",
+        "spatial_integrals_to_jw",
+        "word_to_sparse_str"
+      ]
     }
   },
   "tests": {
@@ -679,6 +801,16 @@
         "test_part_a_circuits_replay",
         "test_part_b_noise_replays",
         "test_search_budgets_replay"
+      ],
+      "skip_markers": 0
+    },
+    "experiments/EXP-004/test_exp004_tier0.py": {
+      "assertions": 24,
+      "methods": [
+        "test_frozen_artifact_hashes_match_receipt_and_report",
+        "test_s2_jordan_wigner_operator_matches_pyscf_spin_square",
+        "test_all_frozen_jw_hamiltonians_match_fcidump_fci_and_receipt",
+        "test_report_numbers_match_frozen_tier0_receipt"
       ],
       "skip_markers": 0
     },
@@ -964,6 +1096,16 @@
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
         "name": "Verify EXP-003 circuits, noise engines, searches and data",
         "run": "python experiments/EXP-003/test_exp003.py -v"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Install EXP-004 Tier-0 reproduction dependencies",
+        "run": "python -m pip install --only-binary=:all: -r experiments/EXP-004/requirements.txt"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "name": "Verify EXP-004 Tier-0 PySCF baselines and frozen Hamiltonians",
+        "run": "python experiments/EXP-004/test_exp004_tier0.py -v"
       }
     ]
   }

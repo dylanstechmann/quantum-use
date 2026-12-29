@@ -76,6 +76,12 @@ The EXP-002 suite checks the tuning choices against the recorded scores, reconst
 
 The EXP-003 suite compares its two noise engines with explicit matrices and with each other. It also rebuilds the report's tables and main numbers from the receipts, and replays a sample of the circuits, noise runs, and searches. Set `EXP003_FULL_REPLAY=1` to replay all of them, which takes hours. Solver timings are not reproduced.
 
+To verify the preregistered [EXP-004](experiments/EXP-004.md) Tier-0 `PySCF` classical baselines and all 9 frozen `[Cu2O2]2+` `FCIDUMP`/Jordan-Wigner Hamiltonians without running quantum simulations, install [EXP-004 requirements](experiments/EXP-004/requirements.txt) in a Python 3.12 virtual environment and run:
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/test_exp004_tier0.py -v
+```
+
 ### Scope drift check
 
 `scope-baseline.json` records the reviewed state of the ledger's scope documents: experiment reports, preregistered thresholds, verdicts, decisions, artifact hashes, index rows, candidates, test methods, validator diagnostic rules, CI workflow steps, experiment-runner limits, and agent instruction files. Compare a working tree against it with:
