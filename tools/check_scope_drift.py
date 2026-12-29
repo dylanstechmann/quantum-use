@@ -57,7 +57,8 @@ __all__ = (
     "main",
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 BASELINE_FILENAME = "scope-baseline.json"
 GIT_TIMEOUT_S = 30
 
@@ -392,6 +393,20 @@ def _parse_step_block(
             key, separator, value = stripped.partition(":")
             key = key.strip()
             value = value.strip()
+            if separator and key == "with" and not value:
+                index += 1
+                while index < total:
+                    following = lines[index]
+                    if not following.strip() or following.lstrip().startswith("#"):
+                        index += 1
+                        continue
+                    if _indent(following) <= indent:
+                        break
+                    wkey, wsep, wval = following.strip().partition(":")
+                    if wsep and wkey.strip() == "persist-credentials":
+                        current["with.persist-credentials"] = _normalize(wval)
+                    index += 1
+                continue
             if separator and key in WORKFLOW_TRACKED_KEYS:
                 if value in {">-", ">", "|", "|-"}:
                     style = value[0]
@@ -413,13 +428,41 @@ def _parse_step_block(
     return steps, index
 
 
+def _parse_permissions_entry(
+    lines: list[str], start: int, base_indent: int, inline_value: str
+) -> tuple[dict[str, str], int]:
+    if inline_value:
+        return {"_all": _normalize(inline_value)}, start + 1
+    perms: dict[str, str] = {}
+    index = start + 1
+    total = len(lines)
+    while index < total:
+        following = lines[index]
+        if not following.strip() or following.lstrip().startswith("#"):
+            index += 1
+            continue
+        if _indent(following) <= base_indent:
+            break
+        key, separator, value = following.strip().partition(":")
+        if separator:
+            perms[key.strip()] = _normalize(value)
+        index += 1
+    return perms, index
+
+
 def parse_workflow(path: Path) -> dict:
     text = path.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     permissions: dict[str, str] = {}
+    jobs: dict[str, dict] = {}
     steps: list[dict] = []
     index = 0
     total = len(lines)
+    in_jobs = False
+    jobs_indent = -1
+    job_key_indent: int | None = None
+    current_job: str | None = None
+
     while index < total:
         line = lines[index]
         stripped = line.strip()
@@ -427,26 +470,54 @@ def parse_workflow(path: Path) -> dict:
             index += 1
             continue
         base_indent = _indent(line)
-        if re.fullmatch(r"permissions:\s*", stripped):
+        if in_jobs and base_indent <= jobs_indent:
+            in_jobs = False
+            current_job = None
+            job_key_indent = None
+
+        if not in_jobs and base_indent == 0 and re.fullmatch(r"jobs:\s*", stripped):
+            in_jobs = True
+            jobs_indent = base_indent
             index += 1
-            while index < total:
-                following = lines[index]
-                if not following.strip() or following.lstrip().startswith("#"):
-                    index += 1
-                    continue
-                if _indent(following) <= base_indent:
-                    break
-                key, separator, value = following.strip().partition(":")
-                if separator:
-                    permissions[key.strip()] = _normalize(value)
-                index += 1
             continue
-        if re.fullmatch(r"steps:\s*", stripped):
+
+        if in_jobs and (job_key_indent is None or base_indent == job_key_indent):
+            key, separator, value = stripped.partition(":")
+            if separator and not value.strip():
+                job_key_indent = base_indent
+                current_job = key.strip()
+                jobs.setdefault(current_job, {"permissions": {}})
+                index += 1
+                continue
+
+        key, separator, value = stripped.partition(":")
+        key_clean = key.strip()
+        val_clean = value.strip()
+
+        if separator and key_clean == "permissions":
+            parsed_perms, index = _parse_permissions_entry(lines, index, base_indent, val_clean)
+            if in_jobs and current_job is not None:
+                jobs[current_job]["permissions"].update(parsed_perms)
+            else:
+                permissions.update(parsed_perms)
+            continue
+
+        if in_jobs and current_job is not None and job_key_indent is not None and base_indent > job_key_indent:
+            if separator and key_clean in ("if", "continue-on-error") and val_clean:
+                jobs[current_job][key_clean] = _normalize(val_clean)
+                index += 1
+                continue
+            if re.fullmatch(r"steps:\s*", stripped):
+                parsed, index = _parse_step_block(lines, index + 1, None, base_indent)
+                steps.extend(parsed)
+                continue
+
+        if not in_jobs and re.fullmatch(r"steps:\s*", stripped):
             parsed, index = _parse_step_block(lines, index + 1, None, base_indent)
             steps.extend(parsed)
             continue
         index += 1
-    return {"permissions": permissions, "steps": steps}
+    return {"permissions": permissions, "jobs": jobs, "steps": steps}
 
 
 def _literal(node: ast.AST):
@@ -490,12 +561,18 @@ def parse_script(path: Path) -> dict:
             continue
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             name = node.targets[0].id
-            if not name.isupper():
-                continue
-            try:
-                constants[name] = _literal(node.value)
-            except (ValueError, TypeError):
-                continue
+            value_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            name = node.target.id
+            value_node = node.value
+        else:
+            continue
+        if not name.isupper():
+            continue
+        try:
+            constants[name] = _literal(value_node)
+        except (ValueError, TypeError):
+            continue
     return {
         "constants": constants,
         "functions": sorted(functions),
@@ -517,11 +594,12 @@ def _is_text_scope_file(relative: str) -> bool:
     return relative.endswith(TEXT_SUFFIXES) or relative in TEXT_EXTRA_FILES
 
 
-def _file_groups(protected: list[str]) -> dict[str, list[str]]:
+def _file_groups(protected: list[str], schema_version: int = SCHEMA_VERSION) -> dict[str, list[str]]:
+    evidence_suffixes = (".json", ".fcidump") if schema_version >= 2 else (".json",)
     return {
         "frozen_evidence": [
             path for path in protected
-            if path.startswith("experiments/") and path.endswith(".json") and path.count("/") >= 2
+            if path.startswith("experiments/") and path.endswith(evidence_suffixes) and path.count("/") >= 2
         ],
         "reports": [
             path for path in protected
@@ -550,7 +628,7 @@ def collect_state(root: Path) -> dict:
     validator_path = root / "tools" / "validate_experiments.py"
     validator = parse_validator(validator_path) if validator_path.is_file() else {"sha256": None, "diagnostic_codes": []}
     workflow_path = root / ".github" / "workflows" / "validate.yml"
-    workflow = parse_workflow(workflow_path) if workflow_path.is_file() else {"permissions": {}, "steps": []}
+    workflow = parse_workflow(workflow_path) if workflow_path.is_file() else {"permissions": {}, "jobs": {}, "steps": []}
     scripts = {relative: parse_script(root / relative) for relative in groups["scripts"]}
     watch_phrases = {}
     for relative in protected:
@@ -804,22 +882,76 @@ def _compare_validator(baseline: dict, state: dict, findings: list[dict]) -> Non
         _finding(findings, "review", "validator-changed", "tools/validate_experiments.py changed since baseline")
 
 
-def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None:
-    base_workflow = baseline.get("workflow", {})
-    current_workflow = state["workflow"]
-    base_permissions = base_workflow.get("permissions", {})
-    current_permissions = current_workflow.get("permissions", {})
+def _compare_permission_map(
+    scope_label: str, base_permissions: dict[str, str], current_permissions: dict[str, str], findings: list[dict]
+) -> None:
     for key, value in base_permissions.items():
         if current_permissions.get(key) != value:
             _finding(
                 findings,
                 "fail",
                 "workflow-permission-changed",
-                f"validate.yml: permissions.{key} changed from {value!r} to {current_permissions.get(key)!r}",
+                f"validate.yml: {scope_label}.{key} changed from {value!r} to {current_permissions.get(key)!r}",
             )
     for key, value in current_permissions.items():
-        if "write" in value and "write" not in base_permissions.get(key, ""):
-            _finding(findings, "fail", "workflow-permission-write", f"validate.yml: permissions.{key} grants {value!r}")
+        if "write" in value.lower() and "write" not in base_permissions.get(key, "").lower():
+            _finding(
+                findings,
+                "fail",
+                "workflow-permission-write",
+                f"validate.yml: {scope_label}.{key} grants {value!r}",
+            )
+
+
+def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None:
+    base_workflow = baseline.get("workflow", {})
+    current_workflow = state["workflow"]
+    _compare_permission_map(
+        "permissions", base_workflow.get("permissions", {}), current_workflow.get("permissions", {}), findings
+    )
+
+    base_jobs = base_workflow.get("jobs", {})
+    current_jobs = current_workflow.get("jobs", {})
+    for job_id, base_job in base_jobs.items():
+        current_job = current_jobs.get(job_id)
+        if current_job is None:
+            _finding(findings, "fail", "workflow-job-removed", f"validate.yml: job {job_id!r} was removed")
+            continue
+        if base_job.get("if") != current_job.get("if"):
+            _finding(
+                findings,
+                "fail",
+                "workflow-job-changed",
+                f"validate.yml: job {job_id!r} if changed from {base_job.get('if')!r} to {current_job.get('if')!r}",
+            )
+        if current_job.get("continue-on-error", "false").lower() == "true" and base_job.get(
+            "continue-on-error", "false"
+        ).lower() != "true":
+            _finding(
+                findings,
+                "fail",
+                "workflow-continue-on-error",
+                f"validate.yml: job {job_id!r} now continues on error",
+            )
+        _compare_permission_map(
+            f"jobs.{job_id}.permissions",
+            base_job.get("permissions", {}),
+            current_job.get("permissions", {}),
+            findings,
+        )
+    for job_id in sorted(set(current_jobs) - set(base_jobs)):
+        current_job = current_jobs[job_id]
+        _compare_permission_map(f"jobs.{job_id}.permissions", {}, current_job.get("permissions", {}), findings)
+        if current_job.get("continue-on-error", "false").lower() == "true":
+            _finding(
+                findings,
+                "fail",
+                "workflow-continue-on-error",
+                f"validate.yml: job {job_id!r} continues on error",
+            )
+        if "jobs" in base_workflow:
+            _finding(findings, "review", "workflow-job-added", f"validate.yml: new job {job_id!r}")
+
     base_steps = {_step_key(step): step for step in base_workflow.get("steps", [])}
     current_steps = {_step_key(step): step for step in current_workflow.get("steps", [])}
     for key, base_step in base_steps.items():
@@ -836,6 +968,16 @@ def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None
                     f"validate.yml: step {key!r} {field} changed from {base_step.get(field)!r} "
                     f"to {current_step.get(field)!r}",
                 )
+        if "with.persist-credentials" in base_step and base_step.get("with.persist-credentials") != current_step.get(
+            "with.persist-credentials"
+        ):
+            _finding(
+                findings,
+                "fail",
+                "workflow-step-changed",
+                f"validate.yml: step {key!r} with.persist-credentials changed from "
+                f"{base_step.get('with.persist-credentials')!r} to {current_step.get('with.persist-credentials')!r}",
+            )
         if current_step.get("continue-on-error", "false").lower() == "true" and base_step.get(
             "continue-on-error", "false"
         ).lower() != "true":
@@ -1053,9 +1195,24 @@ def _require_record(value: object, label: str, **fields: Callable[[object], bool
             raise ScopeCheckError(f"{label}.{name}: missing or invalid field")
 
 
+def _is_workflow_jobs_map(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    for job_id, job in value.items():
+        if not _is_string(job_id) or not isinstance(job, dict):
+            return False
+        if not _is_string_map(job.get("permissions")):
+            return False
+        for key in ("if", "continue-on-error"):
+            if key in job and not _is_string(job[key]):
+                return False
+    return True
+
+
 def _validate_baseline_records(baseline: dict, label: str) -> None:
     files = baseline["protected_files"]
-    for section, paths in _file_groups(list(files)).items():
+    schema_version = baseline["schema_version"]
+    for section, paths in _file_groups(list(files), schema_version=schema_version).items():
         expected, recorded = set(paths), set(baseline[section])
         if recorded != expected:
             raise ScopeCheckError(
@@ -1088,10 +1245,13 @@ def _validate_baseline_records(baseline: dict, label: str) -> None:
         baseline["validator"], f"{label}.validator", diagnostic_codes=_is_string_list,
         sha256=lambda value: value == files.get("tools/validate_experiments.py"),
     )
-    _require_record(
-        baseline["workflow"], f"{label}.workflow", permissions=_is_string_map,
-        steps=lambda value: isinstance(value, list) and all(_is_string_map(step) for step in value),
-    )
+    workflow_fields: dict[str, Callable[[object], bool]] = {
+        "permissions": _is_string_map,
+        "steps": lambda value: isinstance(value, list) and all(_is_string_map(step) for step in value),
+    }
+    if schema_version >= 2:
+        workflow_fields["jobs"] = _is_workflow_jobs_map
+    _require_record(baseline["workflow"], f"{label}.workflow", **workflow_fields)
     for path, script in baseline["scripts"].items():
         _require_record(
             script, f"{label}.scripts[{path!r}]", functions=_is_string_list, cli_flags=_is_string_list,
@@ -1105,7 +1265,7 @@ def _validate_baseline_records(baseline: dict, label: str) -> None:
 def _validate_baseline(baseline: object, label: str) -> dict:
     if not isinstance(baseline, dict):
         raise ScopeCheckError(f"{label}: baseline schema must be an object")
-    if type(baseline.get("schema_version")) is not int or baseline["schema_version"] != SCHEMA_VERSION:
+    if type(baseline.get("schema_version")) is not int or baseline["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS:
         raise ScopeCheckError(f"{label}: missing or unsupported baseline schema")
     missing = [key for key in BASELINE_REQUIRED_KEYS if key not in baseline]
     if missing:
