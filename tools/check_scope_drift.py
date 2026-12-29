@@ -364,6 +364,25 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
+_YAML_BLOCK_HEADER_RE = re.compile(r"[|>](?:[+-][1-9]?|[1-9][+-]?)?")
+_YAML_DOUBLE_QUOTED_ESCAPE_RE = re.compile(r'"(?:[^"\\]|\\.)*\\.(?:[^"\\]|\\.)*"')
+
+
+def _has_noncanonical_yaml_syntax(text: str) -> str | None:
+    """Detect obfuscated YAML syntax (explicit keys, flow collections, quoted escapes, tags)."""
+    stripped = text.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped == "?" or stripped.startswith("? "):
+        return "explicit YAML mapping key (?)"
+    if _YAML_DOUBLE_QUOTED_ESCAPE_RE.search(stripped):
+        return "backslash escape in double-quoted YAML scalar"
+    comment_free = _strip_yaml_comment(stripped)
+    if comment_free.startswith("!"):
+        return "YAML tag (!)"
+    return None
+
+
 def _strip_yaml_comment(text: str) -> str:
     """Strip an unquoted trailing YAML '# ...' comment."""
     in_single = False
@@ -429,10 +448,13 @@ def _split_yaml_mapping(stripped: str) -> tuple[str, bool, str]:
     return "", False, ""
 
 
-def _read_yaml_value(lines: list[str], start: int, base_indent: int, raw_value: str) -> tuple[str, int]:
-    """Read a scalar or next-line indented scalar/block value."""
+def _read_yaml_value(
+    lines: list[str], start: int, base_indent: int, raw_value: str, *, allow_block_body: bool = True
+) -> tuple[str, int, list[str]]:
+    """Read a scalar, multi-line plain/quoted scalar, or YAML 1.2 block scalar value."""
+    issues: list[str] = []
     comment_free = _strip_yaml_comment(raw_value).strip()
-    if comment_free in {">-", ">", "|", "|-"}:
+    if _YAML_BLOCK_HEADER_RE.fullmatch(comment_free):
         style = comment_free[0]
         block: list[str] = []
         index = start + 1
@@ -446,11 +468,36 @@ def _read_yaml_value(lines: list[str], start: int, base_indent: int, raw_value: 
                 break
             block.append(following.strip())
             index += 1
-        return (" ".join(block) if style == ">" else "\n".join(block)).strip(), index
+        return (" ".join(block) if style == ">" else "\n".join(block)).strip(), index, issues
+
     if comment_free:
-        return _unquote_yaml_scalar(comment_free), start + 1
+        if not allow_block_body:
+            syntax_issue = _has_noncanonical_yaml_syntax(comment_free)
+            if syntax_issue:
+                issues.append(f"line {start + 1}: {syntax_issue}")
+        parts = [comment_free]
+        index = start + 1
+        total = len(lines)
+        while index < total:
+            following = lines[index]
+            if not following.strip() or following.lstrip().startswith("#"):
+                index += 1
+                continue
+            if _indent(following) <= base_indent:
+                break
+            cont = _strip_yaml_comment(following.strip()).strip()
+            if cont:
+                if not allow_block_body:
+                    syntax_issue = _has_noncanonical_yaml_syntax(cont)
+                    if syntax_issue:
+                        issues.append(f"line {index + 1}: {syntax_issue}")
+                parts.append(cont)
+            index += 1
+        combined = _normalize(" ".join(parts))
+        return _unquote_yaml_scalar(combined), index, issues
+
     # Next-line indented scalar (e.g., `if:\n  false` or `continue-on-error:\n  true`).
-    parts: list[str] = []
+    parts = []
     index = start + 1
     total = len(lines)
     while index < total:
@@ -460,11 +507,16 @@ def _read_yaml_value(lines: list[str], start: int, base_indent: int, raw_value: 
             continue
         if _indent(following) <= base_indent:
             break
-        cleaned = _unquote_yaml_scalar(following.strip())
+        raw_child = following.strip()
+        if not allow_block_body:
+            syntax_issue = _has_noncanonical_yaml_syntax(raw_child)
+            if syntax_issue:
+                issues.append(f"line {index + 1}: {syntax_issue}")
+        cleaned = _unquote_yaml_scalar(raw_child)
         if cleaned:
             parts.append(cleaned)
         index += 1
-    return _normalize(" ".join(parts)), index
+    return _normalize(" ".join(parts)), index, issues
 
 
 def _is_continue_on_error_enabled(value: str | None) -> bool:
@@ -474,11 +526,53 @@ def _is_continue_on_error_enabled(value: str | None) -> bool:
     return _unquote_yaml_scalar(value).lower() != "false"
 
 
+def _parse_with_block(
+    lines: list[str], start: int, with_indent: int, current: dict, unparsed: list[str]
+) -> int:
+    index = start
+    total = len(lines)
+    with_attr_indent: int | None = None
+    while index < total:
+        following = lines[index]
+        if not following.strip() or following.lstrip().startswith("#"):
+            index += 1
+            continue
+        child_indent = _indent(following)
+        if child_indent <= with_indent:
+            break
+        if with_attr_indent is None:
+            with_attr_indent = child_indent
+        if child_indent != with_attr_indent:
+            index += 1
+            continue
+        fstrip = following.strip()
+        syntax_issue = _has_noncanonical_yaml_syntax(fstrip)
+        if syntax_issue:
+            unparsed.append(f"line {index + 1}: {syntax_issue}")
+        wkey, wsep, wval = _split_yaml_mapping(fstrip)
+        if wsep:
+            parsed_wval, index, val_issues = _read_yaml_value(
+                lines, index, child_indent, wval, allow_block_body=(wkey != "persist-credentials")
+            )
+            unparsed.extend(val_issues)
+            if wkey == "persist-credentials":
+                current["with.persist-credentials"] = parsed_wval
+            continue
+        index += 1
+    return index
+
+
 def _parse_step_block(
-    lines: list[str], start: int, list_indent: int | None, steps_indent: int, job_id: str | None = None
+    lines: list[str],
+    start: int,
+    list_indent: int | None,
+    steps_indent: int,
+    unparsed: list[str],
+    job_id: str | None = None,
 ) -> tuple[list[dict], int]:
     steps: list[dict] = []
     current: dict | None = None
+    step_attr_indent: int | None = None
     index = start
     total = len(lines)
     while index < total:
@@ -490,53 +584,104 @@ def _parse_step_block(
         if indent <= steps_indent:
             break
         stripped = line.strip()
-        if stripped.startswith("- ") and (list_indent is None or indent == list_indent):
+        comment_free_line = _strip_yaml_comment(stripped).strip()
+        is_dash_item = (comment_free_line == "-" or stripped.startswith("- ")) and (
+            list_indent is None or indent == list_indent
+        )
+        if is_dash_item:
             list_indent = indent
             current = {}
             if job_id is not None:
                 current["job"] = job_id
             steps.append(current)
-            key, separator, value = _split_yaml_mapping(stripped[2:].strip())
+            step_attr_indent = None
+            if comment_free_line == "-":
+                index += 1
+                continue
+            after_dash = stripped[1:]
+            key_offset = len(after_dash) - len(after_dash.lstrip(" "))
+            step_attr_indent = indent + 1 + key_offset
+            rest = after_dash.lstrip(" ")
+            rest_cf = _strip_yaml_comment(rest).strip()
+            if rest_cf.startswith("{"):
+                unparsed.append(f"line {index + 1}: flow mapping step item")
+                index += 1
+                continue
+            syntax_issue = _has_noncanonical_yaml_syntax(rest)
+            if syntax_issue:
+                unparsed.append(f"line {index + 1}: {syntax_issue}")
+            key, separator, value = _split_yaml_mapping(rest)
+            if separator and key == "with" and not _strip_yaml_comment(value).strip():
+                index = _parse_with_block(lines, index + 1, step_attr_indent, current, unparsed)
+                continue
             if separator and key in WORKFLOW_TRACKED_KEYS:
-                parsed_val, index = _read_yaml_value(lines, index, indent + 2, value)
+                parsed_val, index, val_issues = _read_yaml_value(
+                    lines, index, step_attr_indent, value, allow_block_body=(key == "run")
+                )
+                unparsed.extend(val_issues)
                 if parsed_val:
                     current[key] = parsed_val
+                continue
+            if separator:
+                _, index, _ = _read_yaml_value(lines, index, step_attr_indent, value, allow_block_body=True)
                 continue
             index += 1
             continue
+
         if current is not None and indent > (list_indent or 0):
-            key, separator, value = _split_yaml_mapping(stripped)
-            if separator and key == "with" and not _strip_yaml_comment(value).strip():
+            if step_attr_indent is None:
+                step_attr_indent = indent
+            # Ignore nested step blocks (such as env:) deeper than direct step attributes.
+            if indent != step_attr_indent:
                 index += 1
-                while index < total:
-                    following = lines[index]
-                    if not following.strip() or following.lstrip().startswith("#"):
-                        index += 1
-                        continue
-                    if _indent(following) <= indent:
-                        break
-                    wkey, wsep, wval = _split_yaml_mapping(following.strip())
-                    if wsep and wkey == "persist-credentials":
-                        parsed_wval, index = _read_yaml_value(lines, index, _indent(following), wval)
-                        current["with.persist-credentials"] = parsed_wval
-                        continue
-                    index += 1
                 continue
+            syntax_issue = _has_noncanonical_yaml_syntax(stripped)
+            if syntax_issue:
+                unparsed.append(f"line {index + 1}: {syntax_issue}")
+            key, separator, value = _split_yaml_mapping(stripped)
+            if separator and key == "with":
+                val_cf = _strip_yaml_comment(value).strip()
+                if val_cf.startswith("{"):
+                    unparsed.append(f"line {index + 1}: flow mapping in step with:")
+                    index += 1
+                    continue
+                if not val_cf:
+                    index = _parse_with_block(lines, index + 1, indent, current, unparsed)
+                    continue
             if separator and key in WORKFLOW_TRACKED_KEYS:
-                parsed_val, index = _read_yaml_value(lines, index, indent, value)
+                parsed_val, index, val_issues = _read_yaml_value(
+                    lines, index, indent, value, allow_block_body=(key == "run")
+                )
+                unparsed.extend(val_issues)
                 if parsed_val:
                     current[key] = parsed_val
                 continue
+            if separator:
+                # Consume non-tracked step attributes (e.g. env:/working-directory:) cleanly.
+                if _YAML_BLOCK_HEADER_RE.fullmatch(_strip_yaml_comment(value).strip()):
+                    _, index, _ = _read_yaml_value(lines, index, indent, value, allow_block_body=True)
+                    continue
         index += 1
     return steps, index
 
 
 def _parse_permissions_entry(
-    lines: list[str], start: int, base_indent: int, raw_value: str
+    lines: list[str], start: int, base_indent: int, raw_value: str, unparsed: list[str]
 ) -> tuple[dict[str, str], int]:
     inline_clean = _strip_yaml_comment(raw_value).strip()
     if inline_clean:
-        return {"_all": _unquote_yaml_scalar(inline_clean)}, start + 1
+        if inline_clean.startswith(("{", "[")):
+            unparsed.append(f"line {start + 1}: flow collection in permissions:")
+            _, next_idx, _ = _read_yaml_value(lines, start, base_indent, raw_value, allow_block_body=False)
+            return {"_all": _unquote_yaml_scalar(inline_clean)}, next_idx
+        parsed_val, next_idx, val_issues = _read_yaml_value(
+            lines, start, base_indent, raw_value, allow_block_body=False
+        )
+        unparsed.extend(val_issues)
+        if parsed_val.lower() not in ("read-all", "none") and "write" not in parsed_val.lower():
+            unparsed.append(f"line {start + 1}: non-canonical permissions scalar {parsed_val!r}")
+        return {"_all": parsed_val}, next_idx
+
     perms: dict[str, str] = {}
     index = start + 1
     total = len(lines)
@@ -548,15 +693,23 @@ def _parse_permissions_entry(
         child_indent = _indent(following)
         if child_indent <= base_indent:
             break
-        key, separator, value = _split_yaml_mapping(following.strip())
+        fstrip = following.strip()
+        syntax_issue = _has_noncanonical_yaml_syntax(fstrip)
+        if syntax_issue:
+            unparsed.append(f"line {index + 1}: {syntax_issue}")
+        key, separator, value = _split_yaml_mapping(fstrip)
         if separator:
-            parsed_val, index = _read_yaml_value(lines, index, child_indent, value)
+            parsed_val, index, val_issues = _read_yaml_value(
+                lines, index, child_indent, value, allow_block_body=False
+            )
+            unparsed.extend(val_issues)
             perms[key] = parsed_val
             continue
-        # Next-line scalar under `permissions:` (e.g., `permissions:\n  write-all`) or unparsed entry.
-        scalar = _unquote_yaml_scalar(following.strip())
+        scalar = _unquote_yaml_scalar(fstrip)
         if scalar:
             perms["_all"] = f"{perms['_all']} {scalar}".strip() if "_all" in perms else scalar
+            if scalar.lower() not in ("read-all", "none") and "write" not in scalar.lower():
+                unparsed.append(f"line {index + 1}: non-canonical permissions entry {scalar!r}")
         index += 1
     return perms, index
 
@@ -567,6 +720,7 @@ def parse_workflow(path: Path) -> dict:
     permissions: dict[str, str] = {}
     jobs: dict[str, dict] = {}
     steps: list[dict] = []
+    unparsed: list[str] = []
     index = 0
     total = len(lines)
     in_jobs = False
@@ -588,26 +742,46 @@ def parse_workflow(path: Path) -> dict:
             job_key_indent = None
             job_attr_indent = None
 
+        syntax_issue = _has_noncanonical_yaml_syntax(stripped)
+        if syntax_issue and (
+            not in_jobs
+            or job_key_indent is None
+            or base_indent == job_key_indent
+            or job_attr_indent is None
+            or base_indent == job_attr_indent
+        ):
+            unparsed.append(f"line {index + 1}: {syntax_issue}")
+
         key_clean, separator, raw_val = _split_yaml_mapping(stripped)
         val_clean = _strip_yaml_comment(raw_val).strip()
 
-        if not in_jobs and base_indent == 0 and separator and key_clean == "jobs" and not val_clean:
+        if not in_jobs and base_indent == 0 and separator and key_clean == "jobs":
+            if val_clean:
+                unparsed.append(f"line {index + 1}: inline value under jobs:")
+                index += 1
+                continue
             in_jobs = True
             jobs_indent = base_indent
             index += 1
             continue
 
         if in_jobs and (job_key_indent is None or base_indent == job_key_indent):
-            if separator and not val_clean:
+            if separator:
                 job_key_indent = base_indent
                 job_attr_indent = None
+                if val_clean:
+                    unparsed.append(f"line {index + 1}: inline/flow job definition for {key_clean!r}")
+                    jobs.setdefault(key_clean, {"permissions": {}})
+                    current_job = None
+                    _, index, _ = _read_yaml_value(lines, index, base_indent, raw_val, allow_block_body=False)
+                    continue
                 current_job = key_clean
                 jobs.setdefault(current_job, {"permissions": {}})
                 index += 1
                 continue
 
         if not in_jobs and base_indent == 0 and separator and key_clean == "permissions":
-            parsed_perms, index = _parse_permissions_entry(lines, index, base_indent, raw_val)
+            parsed_perms, index = _parse_permissions_entry(lines, index, base_indent, raw_val, unparsed)
             permissions.update(parsed_perms)
             continue
 
@@ -619,24 +793,34 @@ def parse_workflow(path: Path) -> dict:
                 index += 1
                 continue
             if separator and key_clean == "permissions":
-                parsed_perms, index = _parse_permissions_entry(lines, index, base_indent, raw_val)
+                parsed_perms, index = _parse_permissions_entry(lines, index, base_indent, raw_val, unparsed)
                 jobs[current_job]["permissions"].update(parsed_perms)
                 continue
             if separator and key_clean in ("if", "continue-on-error"):
-                parsed_val, index = _read_yaml_value(lines, index, base_indent, raw_val)
+                parsed_val, index, val_issues = _read_yaml_value(
+                    lines, index, base_indent, raw_val, allow_block_body=False
+                )
+                unparsed.extend(val_issues)
                 jobs[current_job][key_clean] = parsed_val
                 continue
-            if separator and key_clean == "steps" and not val_clean:
-                parsed, index = _parse_step_block(lines, index + 1, None, base_indent, job_id=current_job)
+            if separator and key_clean == "steps":
+                if val_clean:
+                    unparsed.append(f"line {index + 1}: inline/flow steps under job {current_job!r}")
+                    _, index, _ = _read_yaml_value(lines, index, base_indent, raw_val, allow_block_body=False)
+                    continue
+                parsed, index = _parse_step_block(lines, index + 1, None, base_indent, unparsed, job_id=current_job)
                 steps.extend(parsed)
                 continue
 
         if not in_jobs and separator and key_clean == "steps" and not val_clean:
-            parsed, index = _parse_step_block(lines, index + 1, None, base_indent)
+            parsed, index = _parse_step_block(lines, index + 1, None, base_indent, unparsed)
             steps.extend(parsed)
             continue
         index += 1
-    return {"permissions": permissions, "jobs": jobs, "steps": steps}
+    result: dict = {"permissions": permissions, "jobs": jobs, "steps": steps}
+    if unparsed:
+        result["unparsed_syntax"] = unparsed
+    return result
 
 
 def _literal(node: ast.AST):
@@ -837,8 +1021,12 @@ def _finding(findings: list[dict], severity: str, code: str, message: str) -> No
     findings.append({"severity": severity, "code": code, "message": message})
 
 
-def _step_key(step: dict) -> str:
-    return step.get("name") or step.get("uses") or json.dumps(step, sort_keys=True)
+def _step_key(step: dict, *, strip_comments: bool = False) -> str:
+    if step.get("name"):
+        return step["name"]
+    if step.get("uses"):
+        return _unquote_yaml_scalar(step["uses"]) if strip_comments else step["uses"]
+    return json.dumps({k: v for k, v in step.items() if k != "job"}, sort_keys=True)
 
 
 def _first_execution(before: str | None, after: str | None) -> bool:
@@ -1023,12 +1211,12 @@ def _compare_permission_map(
 
 
 def _index_workflow_steps(
-    steps: list[dict], *, job_scoped: bool, findings: list[dict] | None = None
+    steps: list[dict], *, job_scoped: bool, strip_comments: bool = False, findings: list[dict] | None = None
 ) -> dict[tuple[str | None, str], dict]:
     indexed: dict[tuple[str | None, str], dict] = {}
     for step in steps:
         scope = step.get("job") if job_scoped else None
-        key = (scope, _step_key(step))
+        key = (scope, _step_key(step, strip_comments=strip_comments))
         if key in indexed:
             if findings is not None:
                 label = f"{scope}/{key[1]}" if scope else key[1]
@@ -1046,6 +1234,8 @@ def _index_workflow_steps(
 def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None:
     base_workflow = baseline.get("workflow", {})
     current_workflow = state["workflow"]
+    for issue in current_workflow.get("unparsed_syntax", []):
+        _finding(findings, "fail", "workflow-unparsed-syntax", f"validate.yml: {issue}")
     base_jobs = base_workflow.get("jobs", {})
     current_jobs = current_workflow.get("jobs", {})
 
@@ -1099,13 +1289,23 @@ def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None
                 "workflow-continue-on-error",
                 f"validate.yml: job {job_id!r} continues on error ({current_job.get('continue-on-error')!r})",
             )
+        if "jobs" not in base_workflow and current_job.get("if") is not None:
+            _finding(
+                findings,
+                "fail",
+                "workflow-job-changed",
+                f"validate.yml: job {job_id!r} sets if={current_job.get('if')!r} under a schema-v1 baseline",
+            )
         if "jobs" in base_workflow:
             _finding(findings, "review", "workflow-job-added", f"validate.yml: new job {job_id!r}")
 
     base_step_list = base_workflow.get("steps", [])
     job_scoped = any("job" in step for step in base_step_list)
-    base_steps = _index_workflow_steps(base_step_list, job_scoped=job_scoped)
-    current_steps = _index_workflow_steps(current_workflow.get("steps", []), job_scoped=job_scoped, findings=findings)
+    legacy_v1_steps = not job_scoped
+    base_steps = _index_workflow_steps(base_step_list, job_scoped=job_scoped, strip_comments=legacy_v1_steps)
+    current_steps = _index_workflow_steps(
+        current_workflow.get("steps", []), job_scoped=job_scoped, strip_comments=legacy_v1_steps, findings=findings
+    )
     for key, base_step in base_steps.items():
         scope, step_name = key
         label = f"{scope}/{step_name}" if scope else step_name
@@ -1114,13 +1314,17 @@ def _compare_workflow(baseline: dict, state: dict, findings: list[dict]) -> None
             _finding(findings, "fail", "workflow-step-removed", f"validate.yml: step {label!r} was removed")
             continue
         for field in ("run", "if", "uses"):
-            if base_step.get(field) != current_step.get(field):
+            base_val = base_step.get(field)
+            curr_val = current_step.get(field)
+            if legacy_v1_steps and field == "uses" and base_val is not None:
+                base_val = _unquote_yaml_scalar(base_val)
+            if base_val != curr_val:
                 _finding(
                     findings,
                     "fail",
                     "workflow-step-changed",
-                    f"validate.yml: step {label!r} {field} changed from {base_step.get(field)!r} "
-                    f"to {current_step.get(field)!r}",
+                    f"validate.yml: step {label!r} {field} changed from {base_val!r} "
+                    f"to {curr_val!r}",
                 )
         if "with.persist-credentials" in base_step and base_step.get("with.persist-credentials") != current_step.get(
             "with.persist-credentials"
