@@ -1,0 +1,7 @@
+numpy==1.26.4
+scipy==1.11.4
+pyscf==2.15.1
+# PySCF dependencies, pinned for repeatable binary-only installs
+h5py==3.16.0
+setuptools==84.2.1
+psutil==7.2.2; sys_platform == "win32"

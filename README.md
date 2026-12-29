@@ -76,6 +76,24 @@ The EXP-002 suite checks the tuning choices against the recorded scores, reconst
 
 The EXP-003 suite compares its two noise engines with explicit matrices and with each other. It also rebuilds the report's tables and main numbers from the receipts, and replays a sample of the circuits, noise runs, and searches. Set `EXP003_FULL_REPLAY=1` to replay all of them, which takes hours. Solver timings are not reproduced.
 
+To verify the preregistered [EXP-004](experiments/EXP-004.md) Tier-0 `PySCF` classical baselines and all 9 frozen `[Cu2O2]2+` `FCIDUMP`/Jordan-Wigner Hamiltonians without running quantum simulations or overwriting frozen files, install [EXP-004 requirements](experiments/EXP-004/requirements.txt) in a separate Python 3.12 virtual environment and run:
+
+```sh
+python -m pip install --only-binary=:all: -r experiments/EXP-004/requirements.txt
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/test_exp004_tier0.py -v
+```
+
+`pyscf==2.15.1` publishes binary wheels for Linux (`x86_64`/`aarch64`), Windows (`amd64`), and Intel macOS (`x86_64`). Apple Silicon (`arm64`) macOS users can run under Rosetta (`x86_64`) or install `pyscf==2.15.0` alongside the other pinned packages via CLI arguments without editing `experiments/EXP-004/requirements.txt` (whose SHA-256 is verified by `test_exp004_tier0.py`). Both `test_exp004_tier0.py` and `build_tier0_baseline.py` default `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to `1` when unset, so Windows PowerShell/`cmd` users can omit the POSIX `VAR=1` prefix and pass any fresh empty directory in place of `$(mktemp -d)`. To regenerate the Tier-0 artifacts safely into a fresh directory without touching committed files:
+
+```sh
+output_dir="$(mktemp -d)"
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/build_tier0_baseline.py \
+  --hamiltonians-dir "$output_dir/hamiltonians" \
+  --receipt "$output_dir/tier0_baseline.json"
+```
+
+The EXP-004 Tier-0 suite checks all 18 frozen Hamiltonian hashes, `D2h` orbital irreps, and `D2h Ag` FCI energies, re-converts every `.fcidump` file to Jordan-Wigner form, verifies the `S^2` operator across `M_S = 0` and `M_S != 0` sectors, replays `f00 cas8` active-space `HF`/`MP2`/`CCSD`/`CCSD(T)` and a full `f10 cas4` `RHF->MP2->CASCI` `build_active_space` call, and checks the report tables against `tier0_baseline.json`. Full-basis `BS-UHF`, full-basis `fc-CCSD(T)`, and solver timings are not re-run in CI (run `build_tier0_baseline.py` for full recomputation), and passing checks do not constitute human review.
+
 ### Scope drift check
 
 `scope-baseline.json` records the reviewed state of the ledger's scope documents: experiment reports, preregistered thresholds, verdicts, decisions, artifact hashes, index rows, candidates, test methods, validator diagnostic rules, CI workflow steps, experiment-runner limits, and agent instruction files. Compare a working tree against it with:

@@ -258,6 +258,49 @@ class ScopeDriftTests(unittest.TestCase):
         self.assertIn("frozen-evidence", codes)
         self.assertNotIn("report-hash-claim", codes)
 
+    def test_fcidump_files_are_tracked_as_frozen_evidence(self):
+        fc_rel = "experiments/EXP-001/hamiltonians/model.fcidump"
+        write_text(self.root, fc_rel, " &FCI NORB=2,NELEC=2,MS2=0,\n &END\n")
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        self.assertIn(fc_rel, baseline["frozen_evidence"])
+        write_text(self.root, fc_rel, " &FCI NORB=2,NELEC=2,MS2=0,\n  ISYM=2,\n &END\n")
+        self.assertIn("frozen-evidence", self.fail_codes())
+
+    def test_annotated_runner_constants_are_tracked_and_checked(self):
+        self.edit(
+            "experiments/EXP-001/run_exp001.py",
+            "DEFAULT_DEPTHS = (1, 2, 3)\nDEFAULT_NUM_RESTARTS = 5",
+            "DEFAULT_DEPTHS: tuple[int, ...] = (1, 2, 3)\nDEFAULT_NUM_RESTARTS: int = 5",
+        )
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        constants = baseline["scripts"]["experiments/EXP-001/run_exp001.py"]["constants"]
+        self.assertEqual(constants["DEFAULT_DEPTHS"], [1, 2, 3])
+        self.assertEqual(constants["DEFAULT_NUM_RESTARTS"], 5)
+
+        self.edit(
+            "experiments/EXP-001/run_exp001.py",
+            "DEFAULT_DEPTHS: tuple[int, ...] = (1, 2, 3)",
+            "DEFAULT_DEPTHS: tuple[int, ...] = (1, 2)",
+        )
+        self.edit(
+            "experiments/EXP-001/run_exp001.py",
+            "DEFAULT_NUM_RESTARTS: int = 5",
+            "DEFAULT_NUM_RESTARTS: int = 2",
+        )
+        codes = self.fail_codes()
+        self.assertIn("script-constant-narrowed", codes)
+        self.assertIn("script-constant-lowered", codes)
+
     def test_removed_hash_claim_fails(self):
         digest = csd.sha256_file(self.root / "experiments/EXP-001/instances.json")
         self.edit("experiments/EXP-001.md", f" (`SHA-256: {digest}`)", "")
@@ -348,6 +391,219 @@ class ScopeDriftTests(unittest.TestCase):
             "      - name: Run validator unit tests\n        continue-on-error: true\n        run: python -m unittest discover -s tests -v\n",
         )
         self.assertIn("workflow-continue-on-error", self.fail_codes())
+
+    def test_workflow_multi_job_tampering_and_schema_v1_compat(self):
+        multi_job_workflow = (
+            "name: Validate experiment ledger\n\n"
+            "on:\n  pull_request:\n\n"
+            "permissions:\n  contents: read\n\n"
+            "jobs:\n"
+            "  validate:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - name: Run validator unit tests\n"
+            "        run: python -m unittest discover -s tests -v\n"
+            "  extra:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Checkout extra\n"
+            "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - name: Extra check\n"
+            "        run: python tools/validate_experiments.py --root .\n"
+        )
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        self.assertEqual([], self.findings())
+
+        # Job-level if: false must fail.
+        self.edit(".github/workflows/validate.yml", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    if: false\n    runs-on: ubuntu-latest\n")
+        self.assertIn("workflow-job-changed", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Job-level continue-on-error: true must fail.
+        self.edit(".github/workflows/validate.yml", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    continue-on-error: true\n    runs-on: ubuntu-latest\n")
+        self.assertIn("workflow-continue-on-error", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Inline scalar permissions: write-all on a job must fail.
+        self.edit(".github/workflows/validate.yml", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions: write-all\n    runs-on: ubuntu-latest\n")
+        self.assertIn("workflow-permission-write", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Cross-job permission shadowing (write on job 1, read on job 2) must still fail.
+        self.edit(".github/workflows/validate.yml", "  validate:\n    runs-on: ubuntu-latest\n", "  validate:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n")
+        self.edit(".github/workflows/validate.yml", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions:\n      contents: read\n    runs-on: ubuntu-latest\n")
+        self.assertIn("workflow-permission-write", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Changing persist-credentials: false -> true must fail.
+        self.edit(".github/workflows/validate.yml", "          persist-credentials: false\n      - name: Extra check", "          persist-credentials: true\n      - name: Extra check")
+        self.assertIn("workflow-step-changed", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Decoy disabled job copying verbatim steps must not mask tampered active-job steps.
+        decoy_workflow = (
+            multi_job_workflow.replace(
+                "run: python tools/validate_experiments.py --root .",
+                "run: echo skipped",
+            )
+            + "  decoy:\n"
+            + "    if: false\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - name: Extra check\n"
+            + "        run: python tools/validate_experiments.py --root .\n"
+        )
+        write_text(self.root, ".github/workflows/validate.yml", decoy_workflow)
+        self.assertIn("workflow-step-changed", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Moving a step into a disabled job must fail (step removed from owning job).
+        moved_workflow = (
+            multi_job_workflow.replace(
+                "      - name: Extra check\n        run: python tools/validate_experiments.py --root .\n",
+                "",
+            )
+            + "  disabled:\n"
+            + "    if: false\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - name: Extra check\n"
+            + "        run: python tools/validate_experiments.py --root .\n"
+        )
+        write_text(self.root, ".github/workflows/validate.yml", moved_workflow)
+        self.assertIn("workflow-step-removed", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Same-job duplicate step key must fail with workflow-step-duplicate.
+        dup_workflow = (
+            multi_job_workflow
+            + "      - name: Extra check\n"
+            + "        run: echo shadowed\n"
+        )
+        write_text(self.root, ".github/workflows/validate.yml", dup_workflow)
+        self.assertIn("workflow-step-duplicate", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # YAML comments, next-line scalars, expressions, nested sub-blocks, continuations,
+        # flow collections, bare dashes, explicit keys, and quoted escapes must not bypass checks.
+        for label, old, new, expected_code in (
+            ("commented permissions", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions: # scoped\n      contents: write\n    runs-on: ubuntu-latest\n", "workflow-permission-write"),
+            ("next-line write-all", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions:\n      write-all\n    runs-on: ubuntu-latest\n", "workflow-permission-write"),
+            ("block scalar write-all", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions: >-\n      write-all\n    runs-on: ubuntu-latest\n", "workflow-permission-write"),
+            ("flow permissions", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    permissions: {\n      contents: write\n    }\n    runs-on: ubuntu-latest\n", "workflow-unparsed-syntax"),
+            ("next-line if false", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    if:\n      false\n    runs-on: ubuntu-latest\n", "workflow-job-changed"),
+            ("commented continue-on-error", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    continue-on-error: true # flaky\n    runs-on: ubuntu-latest\n", "workflow-continue-on-error"),
+            ("expression continue-on-error", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    continue-on-error: ${{ true }}\n    runs-on: ubuntu-latest\n", "workflow-continue-on-error"),
+            ("nested matrix shadowing", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    continue-on-error: true\n    strategy:\n      matrix:\n        continue-on-error: false\n    runs-on: ubuntu-latest\n", "workflow-continue-on-error"),
+            ("quoted key", "  extra:\n    runs-on: ubuntu-latest\n", '  extra:\n    "continue-on-error": true\n    runs-on: ubuntu-latest\n', "workflow-continue-on-error"),
+            ("unicode escape key", "  extra:\n    runs-on: ubuntu-latest\n", '  extra:\n    "\\u0069f": false\n    runs-on: ubuntu-latest\n', "workflow-unparsed-syntax"),
+            ("explicit mapping key", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    ? if\n    : false\n    runs-on: ubuntu-latest\n", "workflow-unparsed-syntax"),
+            ("step env shadowing", "      - name: Extra check\n        run: python tools/validate_experiments.py --root .\n", "      - name: Extra check\n        run: echo skipped\n        env:\n          run: python tools/validate_experiments.py --root .\n", "workflow-step-changed"),
+            ("with block scalar shadowing", "          persist-credentials: false\n      - name: Extra check", "          persist-credentials: true\n          note: |\n            persist-credentials: false\n      - name: Extra check", "workflow-step-changed"),
+            ("plain scalar run continuation", "        run: python tools/validate_experiments.py --root .\n", "        run: python tools/validate_experiments.py --root .\n          || true\n", "workflow-step-changed"),
+            ("block scalar plus header", "        run: python tools/validate_experiments.py --root .\n", "        run: |+\n          exit 0\n          run: python tools/validate_experiments.py --root .\n", "workflow-step-changed"),
+        ):
+            with self.subTest(case=label):
+                try:
+                    self.edit(".github/workflows/validate.yml", old, new)
+                    self.assertIn(expected_code, self.fail_codes())
+                finally:
+                    write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Bare-dash first step must be parsed (not dropped).
+        bare_dash_workflow = multi_job_workflow.replace(
+            "      - name: Checkout extra\n",
+            "      -\n        name: Hidden step\n        continue-on-error: true\n        run: echo hi\n      - name: Checkout extra\n",
+        )
+        write_text(self.root, ".github/workflows/validate.yml", bare_dash_workflow)
+        self.assertIn("workflow-step-added", self.review_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Trailing comment on a job header must preserve the job cleanly (no false job-removed).
+        self.edit(".github/workflows/validate.yml", "  extra:\n", "  extra: # tier0\n")
+        self.assertEqual(set(), self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Removing a job, adding a tampered block job, and adding an inline flow job must fail.
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow.split("  extra:\n")[0])
+        self.assertIn("workflow-job-removed", self.fail_codes())
+        write_text(
+            self.root,
+            ".github/workflows/validate.yml",
+            multi_job_workflow + "  rogue:\n    permissions: write-all\n    continue-on-error: true\n    runs-on: ubuntu-latest\n",
+        )
+        codes = self.fail_codes()
+        self.assertIn("workflow-permission-write", codes)
+        self.assertIn("workflow-continue-on-error", codes)
+        self.assertIn("workflow-job-added", self.review_codes())
+        write_text(
+            self.root,
+            ".github/workflows/validate.yml",
+            multi_job_workflow + "  rogue: { permissions: write-all, continue-on-error: true, runs-on: ubuntu-latest }\n",
+        )
+        self.assertIn("workflow-unparsed-syntax", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        # Malformed v2 workflow.jobs and malformed v1 manifest with bad jobs must fail closed (exit 2).
+        for label, bad_mut in (
+            ("missing v2 jobs", lambda b: b["workflow"].pop("jobs")),
+            ("non-dict permissions", lambda b: b["workflow"]["jobs"]["validate"].__setitem__("permissions", [])),
+            ("bool continue-on-error", lambda b: b["workflow"]["jobs"]["validate"].__setitem__("continue-on-error", True)),
+            ("malformed v1 jobs", lambda b: (b.__setitem__("schema_version", 1), b["workflow"].__setitem__("jobs", []))),
+        ):
+            with self.subTest(malformed=label):
+                bad = csd.build_baseline(self.root)
+                bad_mut(bad)
+                bad_raw = json.dumps(bad, indent=2, sort_keys=True) + "\n"
+                self.baseline_path.write_text(bad_raw, encoding="utf-8", newline="\n")
+                code, stdout, stderr = self.run_cli()
+                self.assertEqual(code, 2, msg=stdout + stderr)
+                self.assertEqual(stdout, "")
+                self.assertIn("workflow.jobs", stderr)
+                wcode, _, wstderr = self.run_cli("--write-baseline")
+                self.assertEqual(wcode, 2, msg=wstderr)
+                self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), bad_raw)
+
+        # Schema v1 baseline (no workflow.jobs, .json-only frozen_evidence, flat steps with trailing
+        # `# v7.0.1` comment on `uses` and no `with.persist-credentials`) must pass full CLI validation
+        # and upgrade cleanly to schema v2 on `--write-baseline`.
+        fc_rel = "experiments/EXP-001/hamiltonians/model.fcidump"
+        write_text(self.root, fc_rel, " &FCI NORB=2,NELEC=2,MS2=0,\n &END\n")
+        v1 = csd.build_baseline(self.root)
+        v1["schema_version"] = 1
+        v1["frozen_evidence"].pop(fc_rel, None)
+        v1["workflow"].pop("jobs", None)
+        for step in v1["workflow"]["steps"]:
+            step.pop("job", None)
+            step.pop("with.persist-credentials", None)
+            if step.get("uses"):
+                step["uses"] = f"{step['uses']} # v7.0.1"
+        self.baseline_path.write_text(json.dumps(v1, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        code, stdout, stderr = self.run_cli("--strict")
+        self.assertEqual(code, 0, msg=stdout + stderr)
+        self.assertEqual(stderr, "")
+
+        # Under a schema-v1 baseline, adding a job-level `if: false` must fail closed.
+        self.edit(".github/workflows/validate.yml", "  extra:\n    runs-on: ubuntu-latest\n", "  extra:\n    if: false\n    runs-on: ubuntu-latest\n")
+        self.assertIn("workflow-job-changed", self.fail_codes())
+        write_text(self.root, ".github/workflows/validate.yml", multi_job_workflow)
+
+        code, stdout, stderr = self.run_cli("--write-baseline")
+        self.assertEqual(code, 0, msg=stdout + stderr)
+        upgraded = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        self.assertEqual(upgraded["schema_version"], 2)
+        self.assertIn(fc_rel, upgraded["frozen_evidence"])
+        self.assertEqual(set(upgraded["workflow"]["jobs"]), {"validate", "extra"})
 
     def test_validator_rule_removed_fails(self):
         self.edit("tools/validate_experiments.py", '"MISSING_FIELD"', '"OTHER_CODE"')

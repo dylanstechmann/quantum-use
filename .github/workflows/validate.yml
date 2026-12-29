@@ -72,3 +72,25 @@ jobs:
       - name: Verify EXP-003 circuits, noise engines, searches and data
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: python experiments/EXP-003/test_exp003.py -v
+
+  validate-exp004-tier0:
+    name: Validate EXP-004 Tier-0 (ubuntu-latest, Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository for EXP-004 Tier-0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12 for EXP-004 Tier-0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install EXP-004 Tier-0 reproduction dependencies
+        run: >-
+          python -m pip install --only-binary=:all: -r experiments/EXP-004/requirements.txt
+      - name: Verify EXP-004 Tier-0 PySCF baselines and frozen Hamiltonians
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: python experiments/EXP-004/test_exp004_tier0.py -v

@@ -10,7 +10,7 @@ Last updated: `2026-12-29` (AI-assisted draft; owner review pending).
   - [`EXP-001`](experiments/EXP-001.md): 16-qubit (4x4) Penalty-QUBO QAOA vs. `SciPy HiGHS` MILP (`Project decision: defer`).
   - [`EXP-002`](experiments/EXP-002.md): Constraint-preserving `swap` and `xy` QAOA mixers on `n = 4..8` vs. tuned `OR-Tools CP-SAT`, `HiGHS`, and restarted local search (`Project decision: continue research` under the preregistered rule, with caveats: failed stricter candidate counting at `n = 4..7`, barely under `0.50` at `n = 8`, and its simple two-qubit gate-error tolerance `1.2e-4` at `n = 8` is tighter than the `7.9e-4` Helios average cited in `EXP-002` but close to a reported `8.4e-5` trapped-ion estimate).
   - [`EXP-003`](experiments/EXP-003.md): The `swap` circuit with gate noise at `n = 3, 4` and with angles extrapolated to `n = 9, 10`, vs. tabu search (`Project decision: defer`). Tabu search needed fewer candidates in the median than every configuration, even without noise. The best one stayed below `0.50` against plain local search at `n = 9` (`0.43`) but not at `n = 10` (`0.63`).
-- **Preregistered next experiment:** none. Phase 3 is next and starts with a classical baseline.
+- **Preregistered next experiment:** [`EXP-004`](experiments/EXP-004.md) (`planned`, `noisy simulator`): `[Cu2O2]2+` active-space Tier-0 `PySCF` baselines and 9 frozen Hamiltonians (`4o`/`6o`/`8o`) are complete; Tier-1 VQE/noise runner freeze and execution are next.
 - **Ledger and integrity tooling (Python 3.10+ stdlib-only):**
   - `tools/validate_experiments.py` — structural and cross-file ledger validator.
   - `tools/check_scope_drift.py` — pinned anti-narrowing and handoff integrity checker against `scope-baseline.json`.
@@ -42,7 +42,7 @@ Every candidate moves strictly from cheaper to more expensive tiers and stops as
 
 - **Goal:** Establish a human-reviewed baseline on `main` for the existing ledger, `EXP-001`, `EXP-002`, and handoff integrity tooling.
 - **Steps:**
-  1. Owner reviews the open stacked PRs for `EXP-001`, `EXP-002`, the planning wave, and `EXP-003`, inspecting the frozen receipts, the `EXP-002` caveats, and the `EXP-003` pre-execution notes.
+  1. Owner reviews the open stacked PRs for `EXP-001`, `EXP-002`, the planning wave, `EXP-003`, and `EXP-004` Tier-0/preregistration, inspecting the frozen receipts, the `EXP-002` caveats, the `EXP-003` pre-execution notes, and the `EXP-004` preregistration.
   2. Merge with commit history preserved (no history-dropping squash) so `check_scope_drift.py` ancestry verification stays intact.
   3. Only after human review, update `Human review` fields with reviewer name, scope, and revision, and refresh `scope-baseline.json`.
 - **Exit gate:** `main` passes CI across all matrix jobs and has explicit human review recorded where reviewed.
@@ -59,15 +59,15 @@ Every candidate moves strictly from cheaper to more expensive tiers and stops as
   3. **Receipt and tests:** Pin `instances.json`, `results.json`, and `test_exp003.py` in CI using the same immutable-receipt pattern as `EXP-001` and `EXP-002`.
 - **Kill / defer switch:** Set the synthetic robotics-QAP track decision to `defer` if no frozen extrapolated configuration keeps the stricter-accounting median ratio `<= 0.50` at both `n = 9` and `n = 10`, or if tabu search eliminates the sample-count gap, or if `p_2q = 1e-4` drives raw feasibility below `50%` or the noisy stricter ratio above `0.50`. Only reopen if real scheduling traces from a workspace project cause `CP-SAT` and `HiGHS` to miss a concrete latency limit.
 
-### Phase 3 — Classical-first electronic-structure pilot (`EXP-004` candidate)
+### Phase 3 — Classical-first electronic-structure pilot (`EXP-004` — Tier-0 baseline complete, preregistered `planned`)
 
 - **Goal:** Turn the coarse `regen-workbench` molecular electronic-structure candidate into a concrete, falsifiable active-space benchmark without overclaiming biological or docking relevance.
-- **Prerequisite (Tier 0):**
-  1. Freeze a small, self-contained public molecular geometry relevant to the portfolio's chemistry discussions — specifically a strongly correlated model binuclear copper-dioxygen (`[Cu2O2]^2+` bis-mu-oxo vs. side-on peroxo isomerization, analogous to the dicopper core of tyrosinase/TYRP1) or a small phenolic ester hydrolysis barrier — in `4` to `8` spatial active orbitals (`8` to `16` spin-orbitals).
-  2. Run classical `PySCF` baselines (`RHF`/`UHF`, `MP2`, `CCSD(T)`, exact active-space `CASCI`/`FCI`) and freeze the exact active-space Hamiltonian (`FCIDUMP` + Jordan-Wigner qubit operator with pinned SHA-256).
-- **Quantum experiment (`EXP-004`, only after Tier-0 Hamiltonian and classical times are frozen):**
-  - Compare ideal and noisy VQE (UCCSD and symmetry-preserving hardware-efficient ansatze) plus fault-tolerant QPE resource estimates against exact active-space FCI (`<= 1.6 mHa` chemical accuracy target) and `PySCF` runtime.
-- **Kill / defer switch:** Record `worked-no-advantage` and `defer` if classical `PySCF` `CASCI`/`CCSD(T)` achieves chemical accuracy in seconds while noisy VQE fails chemical accuracy, shot-budget, or noise thresholds — and explicitly state that a small model cluster does not resolve receptor-structure blockers in `regen-workbench` or `reversible-iris-color-change`.
+- **Prerequisite (Tier 0 — completed):**
+  1. Frozen the public Cramer (2006) / Yanai (2010) bare `D2h` `[Cu2O2]2+` isomerization path (`f = 0.0` bis-mu-oxo, `f = 0.5` midpoint, `f = 1.0` side-on peroxo; `LANL2DZ` basis/ECP) across `4`, `6`, and `8` spatial active orbitals (`8`, `12`, and `16` qubits) using canonical `MP2` natural orbitals.
+  2. Executed classical `PySCF 2.15.1` baselines (`RHF`, broken-symmetry `UHF`, `MP2`, frozen-core `CCSD(T)`, same-Hamiltonian active-space `HF`/`MP2`/`CCSD`/`CCSD(T)`, and exact `CASCI`/`FCI`) and froze all 9 `FCIDUMP` (with Molpro `D2h` orbital irreps) and verified Jordan-Wigner qubit Hamiltonians with pinned SHA-256 hashes in `experiments/EXP-004/tier0_baseline.json`. Active-space `CCSD(T)` misses `1.6 mHa` on 8/9 Hamiltonians vs. the lowest `C1` singlet (`2.85–10.40 mHa`) and 7/9 vs. the same-symmetry `D2h` `Ag` singlet (`4.88–10.40 mHa`), while exact `PySCF` `CASCI` solves all 9 in `< 1 s`; a triplet/non-`Ag` spin-symmetry crossing at `f00 cas8` was also identified and disclosed before VQE preregistration.
+- **Quantum experiment ([`EXP-004`](experiments/EXP-004.md) — preregistered `planned`, next step):**
+  - Freeze and run ideal and noisy VQE (`UCCSD` and `k=2` `UCCGSD` targeting the `D2h` `Ag` singlet, plus spin-penalized particle-conserving hardware-efficient ansatze targeting the lowest `C1` singlet) with readout error mitigation, analytical qubit-wise-commuting shot counts, and QPE resource estimates against exact active-space `FCI` (`<= 1.6 mHa` chemical accuracy target) and `PySCF` `CASCI` runtime.
+- **Kill / defer switch:** Record `worked-no-advantage` (or `failed`/`inconclusive` if invalid) and `defer` if classical `PySCF` `CASCI` solves all 9 frozen active spaces to exact precision in `< 1 s` while no tested VQE ansatz clears all preregistered chemical-accuracy, spin-purity, seed-reliability, and QWC shot-budget thresholds at `p_2q = 0` and `p_2q = 1e-4` (with readout error mitigation) across `cas4`, `cas6`, and `cas8` — and explicitly state that a small model cluster does not resolve receptor-structure blockers in `regen-workbench` or `reversible-iris-color-change`.
 
 ### Phase 4 — Real-data combinatorial grounding (`microgrid-mail` and scaled OCE benchmarks)
 
