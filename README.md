@@ -54,7 +54,7 @@ It does not execute experiment code, contact providers, or establish scientific 
 
 ### Verifying the recorded runs
 
-[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. [EXP-003](experiments/EXP-003.md) tested the best of those circuits with gate noise on three and four robots, and with angles extrapolated to nine and ten. None of them showed a practical advantage.
+[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. [EXP-003](experiments/EXP-003.md) tested the best of those circuits with gate noise on three and four robots, and with angles extrapolated to nine and ten. [EXP-004](experiments/EXP-004.md) tested ideal and noisy VQE (`UCCSD`, `k = 2` `D2h` `UCCGSD`, and spin-penalized local `QNP-HEA`) plus analytical QPE resource estimates on 9 frozen `[Cu2O2]2+` active-space Hamiltonians (`8–16` qubits) against exact `PySCF` `CASCI`. None of them showed a practical advantage.
 
 In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research was not a recommendation to adopt the method. EXP-003 followed it up against a stronger classical method, tabu search. At nine and ten robots, tabu search needed fewer candidates in the median than every QAOA configuration, even without noise, so this line of work is deferred.
 
@@ -76,23 +76,26 @@ The EXP-002 suite checks the tuning choices against the recorded scores, reconst
 
 The EXP-003 suite compares its two noise engines with explicit matrices and with each other. It also rebuilds the report's tables and main numbers from the receipts, and replays a sample of the circuits, noise runs, and searches. Set `EXP003_FULL_REPLAY=1` to replay all of them, which takes hours. Solver timings are not reproduced.
 
-To verify the preregistered [EXP-004](experiments/EXP-004.md) Tier-0 `PySCF` classical baselines and all 9 frozen `[Cu2O2]2+` `FCIDUMP`/Jordan-Wigner Hamiltonians without running quantum simulations or overwriting frozen files, install [EXP-004 requirements](experiments/EXP-004/requirements.txt) in a separate Python 3.12 virtual environment and run:
+To verify the [EXP-004](experiments/EXP-004.md) Tier-0 `PySCF` classical baselines, all 9 frozen `[Cu2O2]2+` `FCIDUMP`/Jordan-Wigner Hamiltonians, and the Tier-1 VQE/noise/QPE implementation and frozen receipt without overwriting committed files, install [EXP-004 requirements](experiments/EXP-004/requirements.txt) in a separate Python 3.12 virtual environment and run:
 
 ```sh
 python -m pip install --only-binary=:all: -r experiments/EXP-004/requirements.txt
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/test_exp004_tier0.py -v
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/test_exp004_tier1.py -v
 ```
 
-`pyscf==2.15.1` publishes binary wheels for Linux (`x86_64`/`aarch64`), Windows (`amd64`), and Intel macOS (`x86_64`). Apple Silicon (`arm64`) macOS users can run under Rosetta (`x86_64`) or install `pyscf==2.15.0` alongside the other pinned packages via CLI arguments without editing `experiments/EXP-004/requirements.txt` (whose SHA-256 is verified by `test_exp004_tier0.py`). Both `test_exp004_tier0.py` and `build_tier0_baseline.py` default `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to `1` when unset, so Windows PowerShell/`cmd` users can omit the POSIX `VAR=1` prefix and pass any fresh empty directory in place of `$(mktemp -d)`. To regenerate the Tier-0 artifacts safely into a fresh directory without touching committed files:
+`pyscf==2.15.1` publishes binary wheels for Linux (`x86_64`/`aarch64`), Windows (`amd64`), and Intel macOS (`x86_64`). Apple Silicon (`arm64`) macOS users can run under Rosetta (`x86_64`) or install `pyscf==2.15.0` alongside the other pinned packages via CLI arguments without editing `experiments/EXP-004/requirements.txt` (whose SHA-256 is verified by `test_exp004_tier0.py`). All EXP-004 scripts default `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to `1` when unset, so Windows PowerShell/`cmd` users can omit the POSIX `VAR=1` prefix and pass any fresh empty directory in place of `$(mktemp -d)`. To regenerate the Tier-0 artifacts or re-run the full Tier-1 VQE/noise/QPE sweep safely into a fresh directory without touching committed files:
 
 ```sh
 output_dir="$(mktemp -d)"
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/build_tier0_baseline.py \
   --hamiltonians-dir "$output_dir/hamiltonians" \
   --receipt "$output_dir/tier0_baseline.json"
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-004/run_exp004.py \
+  --output "$output_dir/results.json" --workers 8
 ```
 
-The EXP-004 Tier-0 suite checks all 18 frozen Hamiltonian hashes, `D2h` orbital irreps, and `D2h Ag` FCI energies, re-converts every `.fcidump` file to Jordan-Wigner form, verifies the `S^2` operator across `M_S = 0` and `M_S != 0` sectors, replays `f00 cas8` active-space `HF`/`MP2`/`CCSD`/`CCSD(T)` and a full `f10 cas4` `RHF->MP2->CASCI` `build_active_space` call, and checks the report tables against `tier0_baseline.json`. Full-basis `BS-UHF`, full-basis `fc-CCSD(T)`, and solver timings are not re-run in CI (run `build_tier0_baseline.py` for full recomputation), and passing checks do not constitute human review.
+The EXP-004 Tier-0 suite checks all 18 frozen Hamiltonian hashes, `D2h` orbital irreps, and `D2h Ag` FCI energies, re-converts every `.fcidump` file to Jordan-Wigner form, verifies the `S^2` operator across `M_S = 0` and `M_S != 0` sectors, replays `f00 cas8` active-space `HF`/`MP2`/`CCSD`/`CCSD(T)` and a full `f10 cas4` `RHF->MP2->CASCI` `build_active_space` call, and checks the Tier-0 report tables against `tier0_baseline.json`. The EXP-004 Tier-1 suite verifies every compiled single/double excitation gate against `scipy.linalg.expm` (`< 1e-13`), checks exact reverse-mode adjoint gradients for subspace VQE, the `cas4` exact density matrix, and CRN trajectories, cross-validates the trajectory engine against the exact `256 x 256` density matrix, verifies full-Hilbert QWC variance and QPE formulas, replays saved ideal and exact noisy `cas4` parameters from `results.json`, re-scores Rules 2–7 deterministically, and checks every Tier-1 report table against `results.json`. Full-basis `BS-UHF`, full-basis `fc-CCSD(T)`, the full 3-geometry Tier-1 VQE/noise sweep, and historical timings are not re-run in CI, and passing checks do not constitute human review.
 
 ### Scope drift check
 

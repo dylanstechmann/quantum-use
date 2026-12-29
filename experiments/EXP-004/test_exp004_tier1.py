@@ -396,6 +396,93 @@ class Exp004Tier1Tests(unittest.TestCase):
         sc_fail_shots = metrics.score_exp004(_make_synth(override_noisy_err_mha=0.5, override_shots=9_999_999), self.tier0)
         self.assertEqual(sc_fail_shots["project_decision"], "defer")
 
+    def test_frozen_results_receipt_provenance_replay_and_report_sync(self) -> None:
+        results_path = EXP_DIR / "results.json"
+        report_path = REPO_ROOT / "experiments" / "EXP-004.md"
+        expected_results_sha256 = "a76185e6c34d62ea0df7f282596f35e4d1c96aa55098a0e9c6493fe75a1e385c"
+
+        self.assertFalse(results_path.is_symlink())
+        self.assertTrue(results_path.is_file())
+        raw = results_path.read_bytes()
+        actual_sha = runner.sha256_bytes(raw)
+        self.assertEqual(actual_sha, expected_results_sha256)
+
+        receipt = json.loads(raw.decode("utf-8"))
+        report_text = report_path.read_text(encoding="utf-8")
+
+        # Verify clean-tree provenance and source SHA-256 hashes match on-disk files and report citations.
+        prov = receipt["provenance"]
+        self.assertIs(prov["git_uncommitted_changes"], False)
+        self.assertEqual(prov["git_commit"], "407b7020acfb4d8cebf62df5184c8dd2007c6d43")
+        self.assertEqual(prov["tier0_receipt_sha256"], runner.TIER0_RECEIPT_SHA256)
+        self.assertIn(expected_results_sha256, report_text)
+        self.assertIn(prov["git_commit"], report_text)
+        for filename in runner.SOURCE_FILES:
+            on_disk_sha = runner.sha256_file(EXP_DIR / filename)
+            self.assertEqual(prov["source_sha256"][filename], on_disk_sha, filename)
+            self.assertIn(on_disk_sha, report_text)
+
+        # Deterministic re-scoring matches recorded verdict and project decision.
+        rescored = metrics.score_exp004(receipt, self.tier0)
+        self.assertEqual(rescored, receipt["scoring"])
+        self.assertEqual(rescored["verdict"], "worked-no-advantage")
+        self.assertEqual(rescored["project_decision"], "defer")
+
+        # Replay 1 saved ideal seed (f05 cas4 2-UCCGSD seed 0) and 1 saved exact noisy DM seed (f00 cas4 UCCSD seed 0).
+        gsd_seed0 = receipt["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f05"]["ideal"]["seeds"][0]
+        gsd_spec = ansatz.build_uccgsd2(self.jw_map[("f05", 4)], n_occ=2)
+        gsd_vqe = ansatz.SubspaceVQE(gsd_spec, self.jw_map[("f05", 4)])
+        replayed_ideal = gsd_vqe.evaluate_ideal(gsd_seed0["theta"])
+        self.assertAlmostEqual(replayed_ideal["energy_ha"], float(gsd_seed0["energy_ha"]), places=11)
+        self.assertAlmostEqual(replayed_ideal["s_squared"], float(gsd_seed0["s_squared"]), places=11)
+        replayed_qwc_id = metrics.compute_qwc_shots_pure(
+            gsd_vqe.sparse_state(gsd_seed0["theta"]), self.jw_map[("f05", 4)], p_ro=0.0
+        )
+        self.assertEqual(replayed_qwc_id["n_qwc_shots"], int(gsd_seed0["qwc"]["n_qwc_shots"]))
+
+        ucc_noisy0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f00"]["primary_noisy"]["seeds"][0]
+        ucc_spec = ansatz.build_uccsd(self.jw_map[("f00", 4)], n_occ=2)
+        dm_eng = noise.ExactDensityMatrixEngine(ucc_spec, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
+        replayed_dm, rho_dm = dm_eng.evaluate_noisy(ucc_noisy0["theta"], p_2q=noise.PRIMARY_P2Q)
+        self.assertAlmostEqual(replayed_dm["energy_rem_ha"], float(ucc_noisy0["energy_ha"]), places=11)
+        self.assertAlmostEqual(replayed_dm["energy_raw_ha"], float(ucc_noisy0["energy_raw_ha"]), places=11)
+        self.assertAlmostEqual(replayed_dm["s_squared"], float(ucc_noisy0["s_squared"]), places=11)
+        replayed_qwc_dm = metrics.compute_qwc_shots_dm(rho_dm, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
+        self.assertEqual(replayed_qwc_dm["n_qwc_shots"], int(ucc_noisy0["qwc"]["n_qwc_shots"]))
+
+        # Verify every row of the Tier-1 VQE summary table in EXP-004.md matches results.json verbatim.
+        sc = receipt["scoring"]["ansatze"]
+        labels = {"uccsd": "UCCSD", "uccgsd2": "2-UCCGSD", "qnp_hea": "QNP-HEA"}
+        for aname in ansatz.ANSATZ_NAMES:
+            for ck in ("cas4", "cas6", "cas8"):
+                geoms_data = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"]
+                cx_vals = [int(geoms_data[g]["circuit_stats"]["n_2q_gates"]) for g in runner.GEOMETRIES]
+                cx_str = f"{cx_vals[0]:,}" if min(cx_vals) == max(cx_vals) else f"{min(cx_vals):,}–{max(cx_vals):,}"
+                sid = sc[aname]["active_spaces"][ck]["ideal"]
+                sno = sc[aname]["active_spaces"][ck]["primary_noisy"]
+                id_errs = " / ".join(f"{sid['per_geometry'][g]['mean_error_mha']:+.2f}" for g in runner.GEOMETRIES)
+                no_errs = " / ".join(f"{sno['per_geometry'][g]['mean_error_mha']:+,.2f}" for g in runner.GEOMETRIES)
+                max_se = max(
+                    float(s["energy_se_ha"]) * 1000.0
+                    for g in runner.GEOMETRIES
+                    for s in geoms_data[g]["primary_noisy"]["seeds"]
+                )
+                max_s2 = max(sno["per_geometry"][g]["max_abs_s_squared"] for g in runner.GEOMETRIES)
+                max_qwc = max(sno["per_geometry"][g]["max_qwc_shots"] for g in runner.GEOMETRIES)
+                row = (
+                    f"| `{labels[aname]}` `{ck}` | {cx_str} | {id_errs} | "
+                    f"{sid['delta_e_error_mha']:+.2f} | {'Yes' if sid['passed'] else 'No'} | "
+                    f"{no_errs} | {max_se:.2f} | {max_s2:.4f} | {max_qwc:,} | "
+                    f"{'Yes' if sno['passed'] else 'No'} |"
+                )
+                self.assertIn(row, report_text)
+
+        # Verify operational wall-clock and CPU totals appear in EXP-004.md.
+        op = receipt["operational"]
+        for g in runner.GEOMETRIES:
+            self.assertIn(f"{op['per_geometry_wall_time_s'][g]:.2f} s", report_text)
+        self.assertIn(f"{op['total_wall_time_s']:,.2f} s", report_text)
+
 
 if __name__ == "__main__":
     unittest.main()
