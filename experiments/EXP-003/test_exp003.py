@@ -659,6 +659,19 @@ class ReceiptTests(unittest.TestCase):
             solver: sum(row["exact"][solver]["objective"] == row["optimum"] for row in records if row["n"] == 10)
             for solver in ("highs", "cpsat")
         }
+        table_rows = [(n, depth) for n in run.PART_B_SIZES for depth in run.DEPTHS]
+        larger = {
+            error: sum(
+                noise_cell(self.summary, f"{BEST_PROTOCOL}/p{depth}", n, True, error, run.PRIMARY_READOUT_ERROR)["optimum_kept"]
+                < noise_cell(self.summary, f"{BEST_PROTOCOL}/p{depth}", n, True, error, 0.0)["check_5_survival"]
+                for n, depth in table_rows
+            )
+            for error in run.CX_ERRORS[1:]
+        }
+        self.assertEqual(larger[run.CX_ERRORS[1]], len(table_rows))
+        self.assertEqual(larger[run.CX_ERRORS[2]], 3)
+        self.assertEqual(larger[run.CX_ERRORS[3]], 0)
+        self.assertEqual(larger[run.CX_ERRORS[4]], 0)
         for phrase in (
             f"{local[0]:.2f} and {local[1]:.2f} against local search",
             f"{tabu[0]:.2f} and {tabu[1]:.2f} against tabu search",
@@ -670,21 +683,35 @@ class ReceiptTests(unittest.TestCase):
             f"loss exponent {spread('feasible_loss_exponent')}",
             f"would score {perfect[0]:.2f} at `p = 2` and {perfect[1]:.2f} at `p = 3`",
             f"HiGHS found the optimum on {found['highs']} of 20 instances and CP-SAT on {found['cpsat']}",
+            "larger than the bound at `1e-4` in every row of the table below and at `3e-4` in three of the four rows; from `8e-4` up the total stays smaller in every row",
         ):
             self.assertTrue(phrase in self.report, f"not in the report: {phrase}")
 
     def test_projection_includes_state_preparation_and_readout_error(self):
         """Recomputed from the raw records, because the report states what the projection covers."""
         projection = self.summary["quantum"][BEST]["projection"]
+        depth = int(BEST.rsplit("p", 1)[1])
+        cx_error, readout = run.PRIMARY_CX_ERROR, run.PRIMARY_READOUT_ERROR
+        kept, gates = [], []
+        for row in (r for r in self.receipts["part-b"]["records"] if r["n"] == 4):
+            cells = row["quantum"][BEST]["cells"]
+            noisy = next(c for c in cells if c["prepare"] and c["cx_error"] == cx_error)["p_optimum"][0]
+            ideal = next(c for c in cells if c["prepare"] and c["cx_error"] == 0.0)["p_optimum"][0]
+            kept.append(noisy / ideal)
+            gates.append(row["quantum"][BEST]["cx_layers"] + circuit.preparation_cx(4))
+        measured = float(np.median([run.loss_exponent(p, cx_error, g) for p, g in zip(kept, gates)]))
+        self.assertAlmostEqual(measured, projection["exponent"], places=12)
         for n in run.PART_A_SIZES:
-            rows, projected = [row for row in self.receipts["part-a"]["records"] if row["n"] == n], []
-            for row in rows:
-                cell = row["quantum"][BEST]
-                gates = cell["cx_layers"] + circuit.preparation_cx(n)
-                kept = (1 - 1e-4) ** (projection["exponent"] * gates) * (1 - 1e-3) ** (n * n)
-                shots = run.candidates_to_99(cell["p_optimum"] * kept)
-                projected.append(4 * shots / row["search"]["local_search"]["candidates_to_99"])
-            self.assertAlmostEqual(float(np.median(projected)), projection[str(n)]["measured"][0]["local_search"])
+            rows = [row for row in self.receipts["part-a"]["records"] if row["n"] == n]
+            for method in run.METHODS:
+                projected = []
+                for row in rows:
+                    cell = row["quantum"][BEST]
+                    gates_n = cell["cx_layers"] + circuit.preparation_cx(n)
+                    decay = (1 - cx_error) ** (projection["exponent"] * gates_n) * (1 - readout) ** (n * n)
+                    shots = run.candidates_to_99(cell["p_optimum"] * decay)
+                    projected.append((depth + 1) * shots / row["search"][method]["candidates_to_99"])
+                self.assertAlmostEqual(float(np.median(projected)), projection[str(n)]["measured"][0][method])
         for phrase in (
             "a CX error rate of `1e-4` and a readout error of `1e-3` would raise the ratio",
             "CX gates before state preparation, which the projection includes",

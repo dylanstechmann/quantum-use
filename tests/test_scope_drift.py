@@ -272,6 +272,33 @@ class ScopeDriftTests(unittest.TestCase):
         )
         self.assertIn("report-limitations", self.fail_codes())
 
+    def test_shortened_decision_change_fails(self):
+        self.edit(
+            "experiments/EXP-001.md",
+            "larger instances or better mixers.",
+            "Smaller.",
+        )
+        self.assertIn("report-change-decision", self.fail_codes())
+
+    def test_shrink_rule_keeps_the_floor_of_half_for_both_fields(self):
+        fields = (
+            ("Limitations", "Noiseless simulation only; small instance size; no human review yet.", "limitations_length", "report-limitations"),
+            ("What would change the decision", "larger instances or better mixers.", "change_decision_length", "report-change-decision"),
+        )
+        for label, original, key, code in fields:
+            with self.subTest(field=label):
+                path = self.root / "experiments/EXP-001.md"
+                before = csd.parse_report(path)[key]
+                half = before // 2
+                self.assertEqual(half, len(original) // 2)
+                self.edit("experiments/EXP-001.md", original, "x" * half)
+                self.assertEqual(csd.parse_report(path)[key], half)
+                self.assertNotIn(code, self.fail_codes())
+                self.assertIn("report-text", self.review_codes())
+                self.edit("experiments/EXP-001.md", "x" * half, "x" * (half - 1))
+                self.assertIn(code, self.fail_codes())
+                self.edit("experiments/EXP-001.md", "x" * (half - 1), original)
+
     def test_removed_candidate_fails(self):
         self.edit(
             "CANDIDATES.md",
