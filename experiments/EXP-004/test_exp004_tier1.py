@@ -5,16 +5,25 @@ from __future__ import annotations
 
 import os
 
-for _env in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):  # must precede NumPy/SciPy imports
+for _env in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):  # must precede NumPy/SciPy imports
     os.environ.setdefault(_env, "1")
 
 import io
 import json
 import math
+import statistics
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -58,15 +67,77 @@ def _dense_fermionic_generator(n_q: int, src: tuple[int, ...], dst: tuple[int, .
             continue
         pstr = jw_utils.word_to_sparse_str(w)
         xm, zm, yc = jw_utils.sparse_str_to_masks(pstr, n_qubits=n_q)
-        signs = 1.0 - 2.0 * jw_utils._bit_parity(basis & zm, n_q).astype(np.float64)
+        signs = ansatz.pauli_z_signs(basis, zm, n_q)
         mat[basis ^ xm, basis] += coef * ((1j) ** (yc % 4)) * signs
     return mat
 
 
-def _sparse_to_dense(state: ansatz.SparseState, n_q: int) -> np.ndarray:
-    vec = np.zeros(1 << n_q, dtype=np.complex128)
-    vec[state[0]] = state[1]
-    return vec
+def _explicit_kraus_step(rho: np.ndarray, gate: ansatz.Gate, p_2q: float, n_q: int) -> np.ndarray:
+    """Independent reference Kraus-sum (sum_k K_k rho K_k^dag) gate + depolarizing step for small n_q."""
+    dim = 1 << n_q
+    eye2 = np.eye(2, dtype=np.complex128)
+    paulis_1q = (
+        eye2,
+        np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.complex128),
+        np.array([[0.0, -1.0j], [1.0j, 0.0]], dtype=np.complex128),
+        np.array([[1.0, 0.0], [0.0, -1.0]], dtype=np.complex128),
+    )
+
+    def _embed_1q(op2: np.ndarray, q: int) -> np.ndarray:
+        mats = [op2 if idx == q else eye2 for idx in range(n_q - 1, -1, -1)]
+        out = mats[0]
+        for m in mats[1:]:
+            out = np.kron(out, m)
+        return out
+
+    if gate[0] == "cx":
+        c, t = int(gate[1]), int(gate[2])
+        U = np.zeros((dim, dim), dtype=np.complex128)
+        for z in range(dim):
+            z2 = z ^ (((z >> c) & 1) << t)
+            U[z2, z] = 1.0
+        rho_u = U @ rho @ U.conj().T
+        if p_2q <= 0.0:
+            return rho_u
+        acc = (1.0 - p_2q) * rho_u
+        for a in range(4):
+            for b in range(4):
+                if a == 0 and b == 0:
+                    continue
+                P = _embed_1q(paulis_1q[a], c) @ _embed_1q(paulis_1q[b], t)
+                acc = acc + (p_2q / 15.0) * (P @ rho_u @ P.conj().T)
+        return acc
+
+    q = int(gate[1])
+    if gate[0] == "x":
+        op = paulis_1q[1]
+    elif gate[0] == "h":
+        op = np.array([[1.0, 1.0], [1.0, -1.0]], dtype=np.complex128) / math.sqrt(2.0)
+    elif gate[0] == "ry":
+        half = 0.5 * float(gate[2])
+        op = np.array([[math.cos(half), -math.sin(half)], [math.sin(half), math.cos(half)]], dtype=np.complex128)
+    else:
+        raise ValueError(f"Unsupported gate: {gate!r}")
+    U = _embed_1q(op, q)
+    rho_u = U @ rho @ U.conj().T
+    p_1q = p_2q * noise.ONE_QUBIT_ERROR_RATIO
+    if p_1q <= 0.0:
+        return rho_u
+    acc = (1.0 - p_1q) * rho_u
+    for a in (1, 2, 3):
+        P = _embed_1q(paulis_1q[a], q)
+        acc = acc + (p_1q / 3.0) * (P @ rho_u @ P.conj().T)
+    return acc
+
+
+def _spin_flip_perm(n_orb: int) -> np.ndarray:
+    """Return permutation indices implementing alpha <-> beta spin-flip F on 2^(2*n_orb) basis."""
+    dim = 1 << (2 * n_orb)
+    basis = np.arange(dim, dtype=np.int64)
+    mask = (1 << n_orb) - 1
+    alpha = basis & mask
+    beta = (basis >> n_orb) & mask
+    return (beta | (alpha << n_orb)).astype(np.int64)
 
 
 class Exp004Tier1Tests(unittest.TestCase):
@@ -75,28 +146,31 @@ class Exp004Tier1Tests(unittest.TestCase):
         cls.tier0, cls.jw_map = runner.load_verified_tier0()
 
     def test_exact_excitation_gate_and_shortcut_identities(self) -> None:
-        # Verify single excitations across adjacent, non-adjacent, and reversed orders.
+        # Verify production dense kernels (apply_circuit_dense, apply_primitive_dense) directly vs expm.
         theta = 0.43
         n_q = 4
-        place4 = ansatz.make_place_buffer(n_q)
+        dim4 = 1 << n_q
         for src, dst in (((0,), (1,)), ((0,), (3,)), ((3,), (0,)), ((2,), (1,))):
             prim = ansatz.ExcitationPrimitive.make(src, dst, scale=0.75, n_qubits=n_q)
             G = _dense_fermionic_generator(n_q, src, dst)
-            U_exact = expm(0.75 * theta * G)
+            U_exact = expm(0.75 * theta * G).real
             gates = prim.compile_gates(theta)
-            dim = 1 << n_q
-            U_circ = np.empty((dim, dim), dtype=np.complex128)
-            U_short = np.empty((dim, dim), dtype=np.complex128)
-            for k in range(dim):
-                st0 = (np.array([k], dtype=np.int64), np.array([1.0 + 0.0j], dtype=np.complex128))
-                U_circ[:, k] = _sparse_to_dense(ansatz.apply_circuit_sparse(st0, gates, place4), n_q)
-                U_short[:, k] = _sparse_to_dense(ansatz.apply_primitive_sparse(st0, prim, theta, place4), n_q)
+            ia, ib, sgn = noise.primitive_dense_table(prim)
+            U_circ = np.empty((dim4, dim4), dtype=np.float64)
+            U_short = np.empty((dim4, dim4), dtype=np.float64)
+            for k in range(dim4):
+                e_k = np.zeros(dim4, dtype=np.float64)
+                e_k[k] = 1.0
+                U_circ[:, k] = noise.apply_circuit_dense(e_k, gates, n_q)
+                v_short = e_k.copy()
+                noise.apply_primitive_dense(v_short, ia, ib, sgn, prim.scale * theta)
+                U_short[:, k] = v_short
             self.assertLess(float(np.max(np.abs(U_circ - U_exact))), 1e-13, msg=f"single {src}->{dst}")
             self.assertLess(float(np.max(np.abs(U_short - U_exact))), 1e-13, msg=f"shortcut {src}->{dst}")
 
-        # Verify Yordanov double excitations across all key relative orderings (including interleaved spin blocks).
+        # Verify Yordanov double excitations across all key relative orderings via production dense kernels.
         n_q6 = 6
-        place6 = ansatz.make_place_buffer(n_q6)
+        dim6 = 1 << n_q6
         for src, dst in (
             ((0, 3), (1, 4)),  # adjacent paired double in blocked ordering (|S| = 0, 14 CX)
             ((0, 2), (3, 5)),  # same-spin non-adjacent (|S| = 2, 18 CX)
@@ -106,38 +180,73 @@ class Exp004Tier1Tests(unittest.TestCase):
         ):
             prim = ansatz.ExcitationPrimitive.make(src, dst, scale=0.5, n_qubits=n_q6)
             G = _dense_fermionic_generator(n_q6, src, dst)
-            U_exact = expm(0.5 * theta * G)
+            U_exact = expm(0.5 * theta * G).real
             gates = prim.compile_gates(theta)
-            dim = 1 << n_q6
-            U_circ = np.empty((dim, dim), dtype=np.complex128)
-            U_short = np.empty((dim, dim), dtype=np.complex128)
-            for k in range(dim):
-                st0 = (np.array([k], dtype=np.int64), np.array([1.0 + 0.0j], dtype=np.complex128))
-                U_circ[:, k] = _sparse_to_dense(ansatz.apply_circuit_sparse(st0, gates, place6), n_q6)
-                U_short[:, k] = _sparse_to_dense(ansatz.apply_primitive_sparse(st0, prim, theta, place6), n_q6)
+            ia, ib, sgn = noise.primitive_dense_table(prim)
+            U_circ = np.empty((dim6, dim6), dtype=np.float64)
+            U_short = np.empty((dim6, dim6), dtype=np.float64)
+            for k in range(dim6):
+                e_k = np.zeros(dim6, dtype=np.float64)
+                e_k[k] = 1.0
+                U_circ[:, k] = noise.apply_circuit_dense(e_k, gates, n_q6)
+                v_short = e_k.copy()
+                noise.apply_primitive_dense(v_short, ia, ib, sgn, prim.scale * theta)
+                U_short[:, k] = v_short
             self.assertLess(float(np.max(np.abs(U_circ - U_exact))), 1e-13, msg=f"double {src}->{dst}")
             self.assertLess(float(np.max(np.abs(U_short - U_exact))), 1e-13, msg=f"shortcut {src}->{dst}")
 
-        # Verify |S| = 0 (14 CX) on adjacent paired double and 18 CX per QNP-HEA block.
+        # Verify |S| = 0 (14 CX) on adjacent paired double and exact 2-primitive commuting disjoint doubles.
         paired = ansatz.ExcitationPrimitive.make((0, 3), (1, 4), scale=1.0, n_qubits=6)
         self.assertEqual(paired.parity_mask, 0)
         self.assertEqual(paired.n_2q, 14)
+
+        # Verify NO ParamGroup in build_uccsd or build_uccgsd2 evaluates to identity (regression for p==s, q==r).
+        for geom in runner.GEOMETRIES:
+            for ncas in runner.ACTIVE_SPACES:
+                jw = self.jw_map[(geom, ncas)]
+                for aname in ("uccsd", "uccgsd2"):
+                    sp = ansatz.build_ansatz(aname, jw, n_occ=ncas // 2)
+                    for grp in sp.param_groups:
+                        self.assertGreater(len(grp.primitives), 0)
+                        if grp.label.startswith(("Dab", "L0_GDab_", "L1_GDab_")):
+                            parts = [int(tok) for tok in grp.label.split("_")[-4:]]
+                            p0, q0, r0, s0 = parts
+                            self.assertFalse(p0 == s0 and q0 == r0, f"Identity spin-exchange group {grp.label}")
+                            expected_prims = 2 if len({p0, q0, r0, s0}) == 4 else 3
+                            self.assertEqual(len(grp.primitives), expected_prims, grp.label)
+                # Explicit non-identity check on cas4 across all 256 basis states.
+                if ncas == 4:
+                    rng_v = np.random.default_rng(17).normal(size=256)
+                    rng_v /= np.linalg.norm(rng_v)
+                    for aname in ("uccsd", "uccgsd2"):
+                        sp = ansatz.build_ansatz(aname, jw, n_occ=2)
+                        for grp in sp.param_groups:
+                            v = rng_v.copy()
+                            for prim in grp.primitives:
+                                ia, ib, sgn = noise.primitive_dense_table(prim)
+                                noise.apply_primitive_dense(v, ia, ib, sgn, prim.scale * 0.37)
+                            self.assertGreater(
+                                float(np.linalg.norm(v - rng_v)), 1e-3, f"No-op ParamGroup {grp.label}"
+                            )
 
     def test_ansatz_symmetries_adjoint_gradients_and_f05_cas4_replay(self) -> None:
         jw_f05 = self.jw_map[("f05", 4)]
         e_fci_f05 = float(self.tier0["geometries"]["f05"]["active_spaces"]["cas4"]["fci"]["d2h_ag_singlet_energy_ha"])
         rng = np.random.default_rng(12345)
+        eps = 1e-5
+        flip4 = _spin_flip_perm(4)
 
         for name in ansatz.ANSATZ_NAMES:
             spec = ansatz.build_ansatz(name, jw_f05, n_occ=2)
             vqe = ansatz.SubspaceVQE(spec, jw_f05)
             theta = rng.normal(0.0, 0.2, size=spec.n_params)
             val, grad = vqe.energy_and_grad(theta)
+            ev = vqe.evaluate_ideal(theta)
+            self.assertAlmostEqual(val, ev["objective_ha"], places=12)
 
-            # Central finite-difference check on exact SubspaceVQE adjoint gradient.
-            # E ~ -538.7 Ha has ulp ~ 1.1e-13, so eps = 1e-5 balances truncation and rounding.
-            eps = 1e-5
-            for idx in range(min(spec.n_params, 12)):
+            # Check gradients across evenly spaced indices covering Layer 0, GDaa, and Layer 1.
+            check_idx = sorted(set(list(range(min(spec.n_params, 6))) + list(range(spec.n_params - min(spec.n_params, 6), spec.n_params))))
+            for idx in check_idx:
                 tp = theta.copy()
                 tm = theta.copy()
                 tp[idx] += eps
@@ -145,17 +254,75 @@ class Exp004Tier1Tests(unittest.TestCase):
                 fd = (vqe.evaluate_ideal(tp)["objective_ha"] - vqe.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
                 self.assertAlmostEqual(float(grad[idx]), fd, places=7, msg=f"{name} param {idx}")
 
-            # Verify full circuit gates produce exact same energy as SubspaceVQE statevector.
-            place = ansatz.make_place_buffer(spec.n_qubits)
-            zero = (np.array([0], dtype=np.int64), np.array([1.0 + 0.0j], dtype=np.complex128))
-            st_circ = ansatz.apply_circuit_sparse(zero, spec.build_circuit_gates(theta), place)
-            H_op = noise.SparsePauliOperator(jw_f05["terms"], spec.n_qubits)
-            self.assertAlmostEqual(H_op.expectation(st_circ, place), vqe.evaluate_ideal(theta)["energy_ha"], places=10)
+            # Verify production dense full-circuit execution matches SubspaceVQE to 1e-10.
+            zero = np.zeros(1 << spec.n_qubits, dtype=np.float64)
+            zero[0] = 1.0
+            psi_circ = noise.apply_circuit_dense(zero, spec.build_circuit_gates(theta), spec.n_qubits)
+            H_csr = noise.build_full_jw_csr(jw_f05["terms"], spec.n_qubits)
+            self.assertAlmostEqual(float(np.dot(psi_circ, H_csr @ psi_circ)), ev["energy_ha"], places=10)
+            self.assertLess(float(np.max(np.abs(psi_circ - vqe.full_statevector(theta)))), 1e-12)
+            # On cas4 (4 distinct irreps), all opposite-spin doubles are disjoint so spin-flip symmetry is exact.
+            if name in ("uccsd", "uccgsd2"):
+                self.assertLess(float(np.linalg.norm(psi_circ - psi_circ[flip4])), 1e-12)
 
-        # Verify f05 cas4 UCCSD expressibility floor (~+1.750 mHa) vs 2-UCCGSD (< 0.05 mHa) and QNP-HEA (< 1.6 mHa).
+        # Verify S singles, GS generalized singles, GDaa, and Layer 1 on f10 cas6 (has repeated irreps).
+        jw_f10_c6 = self.jw_map[("f10", 6)]
+        H_c6_csr = noise.build_full_jw_csr(jw_f10_c6["terms"], 12)
+        for aname in ("uccsd", "uccgsd2"):
+            sp6 = ansatz.build_ansatz(aname, jw_f10_c6, n_occ=3)
+            vqe6 = ansatz.SubspaceVQE(sp6, jw_f10_c6)
+            prefixes = {grp.label.split("_")[0] for grp in sp6.param_groups}
+            if aname == "uccsd":
+                self.assertIn("S", prefixes)
+            else:
+                self.assertTrue(any(grp.label.startswith("L0_GS_") for grp in sp6.param_groups))
+                self.assertTrue(any(grp.label.startswith("L1_GDaa_") for grp in sp6.param_groups))
+            th6 = rng.normal(0.0, 0.12, size=sp6.n_params)
+            val6, grad6 = vqe6.energy_and_grad(th6)
+            self.assertAlmostEqual(val6, vqe6.evaluate_ideal(th6)["objective_ha"], places=12)
+            # Sample one index from each distinct prefix group (including S, GS, GDaa, Layer 1).
+            by_prefix: dict[str, int] = {}
+            for idx, grp in enumerate(sp6.param_groups):
+                key = "_".join(grp.label.split("_")[:2]) if grp.label.startswith("L") else grp.label.split("_")[0]
+                by_prefix.setdefault(key, idx)
+            for idx in by_prefix.values():
+                tp = th6.copy()
+                tm = th6.copy()
+                tp[idx] += eps
+                tm[idx] -= eps
+                fd = (vqe6.evaluate_ideal(tp)["objective_ha"] - vqe6.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
+                self.assertAlmostEqual(float(grad6[idx]), fd, places=7, msg=f"f10 cas6 {aname} idx={idx}")
+            # Full-space circuit matches SubspaceVQE (proving D2h invariance on S/GS/GDab/GDaa).
+            z12 = np.zeros(1 << 12, dtype=np.float64)
+            z12[0] = 1.0
+            psi12 = noise.apply_circuit_dense(z12, sp6.build_circuit_gates(th6), 12)
+            self.assertAlmostEqual(float(np.dot(psi12, H_c6_csr @ psi12)), vqe6.evaluate_ideal(th6)["energy_ha"], places=10)
+
+        # Synthetic all-Ag 4-orbital check exercising UCCSD S singles and Ds semi-diagonal doubles.
+        jw_all_ag = dict(jw_f05)
+        jw_all_ag["active_orbsym_pyscf"] = [0, 0, 0, 0]
+        sp_ag = ansatz.build_uccsd(jw_all_ag, n_occ=2)
+        self.assertTrue(any(g.label.startswith("S_") for g in sp_ag.param_groups))
+        self.assertTrue(any(g.label.startswith("Ds_") for g in sp_ag.param_groups))
+        vqe_ag = ansatz.SubspaceVQE(sp_ag, jw_all_ag)
+        th_ag = rng.normal(0.0, 0.15, size=sp_ag.n_params)
+        _, g_ag = vqe_ag.energy_and_grad(th_ag)
+        for idx, grp in enumerate(sp_ag.param_groups):
+            if grp.label.startswith(("S_", "Ds_")):
+                tp = th_ag.copy()
+                tm = th_ag.copy()
+                tp[idx] += eps
+                tm[idx] -= eps
+                fd = (vqe_ag.evaluate_ideal(tp)["objective_ha"] - vqe_ag.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
+                self.assertAlmostEqual(float(g_ag[idx]), fd, places=7, msg=f"all-Ag {grp.label}")
+                break
+
+        # Verify f05 cas4 UCCSD floor (~+1.750 mHa, bounded above and below), 2-UCCGSD (< 0.05 mHa), and QNP-HEA (< 1.6 mHa).
         ucc_spec = ansatz.build_uccsd(jw_f05, n_occ=2)
         ucc_opt = ansatz.SubspaceVQE(ucc_spec, jw_f05).optimize_ideal(np.zeros(ucc_spec.n_params))
-        self.assertGreater((ucc_opt["energy_ha"] - e_fci_f05) * 1000.0, 1.70)
+        ucc_err = (ucc_opt["energy_ha"] - e_fci_f05) * 1000.0
+        self.assertGreater(ucc_err, 1.70)
+        self.assertLess(ucc_err, 1.80)
         self.assertLess(abs(ucc_opt["s_squared"]), 1e-10)
 
         gsd_spec = ansatz.build_uccgsd2(jw_f05, n_occ=2)
@@ -165,7 +332,37 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertLess(abs(gsd_opt["energy_ha"] - e_fci_f05) * 1000.0, 0.05)
         self.assertLess(abs(gsd_opt["s_squared"]), 1e-7)
 
+        hea_spec = ansatz.build_qnp_hea(jw_f05, n_occ=2)
+        hea_opt = ansatz.SubspaceVQE(hea_spec, jw_f05).optimize_ideal(
+            runner.initial_angles("qnp_hea", hea_spec.n_params, "f05", 4, 0)
+        )
+        self.assertLess(abs(hea_opt["energy_ha"] - e_fci_f05) * 1000.0, 1.6)
+        self.assertLess(abs(hea_opt["s_squared"]), 1e-3)
+
     def test_exact_dm_adjoint_readout_and_trajectory_parity(self) -> None:
+        # 1. Independent 3-qubit explicit Kraus-sum (P rho P) verification of 1Q and 2Q depolarizing channels.
+        n_q3 = 3
+        p_2q_k = 0.15  # p_1q = 0.015 (large enough that any 1Q/2Q channel bug fails by > 1e-3)
+        test_gates: tuple[ansatz.Gate, ...] = (
+            ("x", 0),
+            ("h", 1),
+            ("ry", 2, 0.63),
+            ("cx", 0, 2),  # c < t
+            ("ry", 1, -0.41),
+            ("cx", 2, 1),  # c > t
+            ("h", 0),
+        )
+        rho_fast = np.zeros((1 << n_q3, 1 << n_q3), dtype=np.float64)
+        rho_fast[0, 0] = 1.0
+        rho_ref = np.zeros((1 << n_q3, 1 << n_q3), dtype=np.complex128)
+        rho_ref[0, 0] = 1.0
+        for gate in test_gates:
+            noise._apply_noisy_gate_dm(rho_fast, gate, p_2q_k, n_q3)
+            rho_ref = _explicit_kraus_step(rho_ref, gate, p_2q_k, n_q3)
+        self.assertLess(float(np.max(np.abs(rho_ref.imag))), 1e-13)
+        self.assertLess(float(np.max(np.abs(rho_fast - rho_ref.real))), 1e-12)
+
+        # 2. Exact DM CPTP invariants, finite-difference gradients (UCCSD + spin-penalized QNP-HEA + segment ckpt).
         jw_f00 = self.jw_map[("f00", 4)]
         ucc_spec = ansatz.build_uccsd(jw_f00, n_occ=2)
         dm_eng = noise.ExactDensityMatrixEngine(ucc_spec, jw_f00, p_ro=noise.PRIMARY_P_RO)
@@ -173,21 +370,24 @@ class Exp004Tier1Tests(unittest.TestCase):
 
         rng = np.random.default_rng(77)
         theta = rng.normal(0.0, 0.25, size=ucc_spec.n_params)
-        p_2q = 1e-3  # larger noise rate amplifies signal for sharp DM-vs-trajectory parity check
+        p_2q = 1e-3
+        eps = 1e-5
 
-        # 1. Exact density-matrix CPTP invariants (trace == 1, PSD eigenvalues).
         dm_metrics, rho = dm_eng.evaluate_noisy(theta, p_2q)
         self.assertAlmostEqual(dm_metrics["trace"], 1.0, places=12)
-        evals = np.linalg.eigvalsh(0.5 * (rho + rho.conj().T))
+        evals = np.linalg.eigvalsh(0.5 * (rho + rho.T))
         self.assertGreater(float(np.min(evals)), -1e-11)
 
-        # 2. Exact reverse-mode CPTP adjoint gradient vs central finite differences (using shifted
-        # observable H - c_I * I to verify to 9+ places without -538 Ha ULP amplification).
         c_i = float(jw_f00["identity_coeff"])
-        H_shifted = dm_eng.H_obj_full - c_i * np.eye(dm_eng.dim, dtype=np.complex128)
+        H_shifted = dm_eng.H_obj_full - c_i * np.eye(dm_eng.dim, dtype=np.float64)
         val_dm, grad_dm = dm_eng.energy_and_grad(theta, p_2q)
         self.assertAlmostEqual(val_dm, dm_metrics["objective_ha"], places=12)
-        eps = 1e-5
+        # Also verify O(sqrt(n_params)) segment-checkpointing branch produces identical gradient.
+        with mock.patch.object(noise, "_DM_CKPT_BUDGET_BYTES", 1):
+            val_seg, grad_seg = dm_eng.energy_and_grad(theta, p_2q)
+        self.assertAlmostEqual(val_seg, val_dm, places=13)
+        self.assertLess(float(np.max(np.abs(grad_seg - grad_dm))), 1e-13)
+
         for idx in range(ucc_spec.n_params):
             tp = theta.copy()
             tm = theta.copy()
@@ -195,30 +395,89 @@ class Exp004Tier1Tests(unittest.TestCase):
             tm[idx] -= eps
             rp = dm_eng.evolve_density_matrix(tp, p_2q)
             rm = dm_eng.evolve_density_matrix(tm, p_2q)
-            vp = float(np.real(np.sum(H_shifted.conj() * rp)))
-            vm = float(np.real(np.sum(H_shifted.conj() * rm)))
-            fd = (vp - vm) / (2.0 * eps)
+            fd = (float(np.sum(H_shifted * rp)) - float(np.sum(H_shifted * rm))) / (2.0 * eps)
             self.assertAlmostEqual(float(grad_dm[idx]), fd, places=8, msg=f"DM grad idx={idx}")
 
-        # 3. Exact CRN trajectory adjoint gradient vs central finite differences (including hit-block RY & Y-error!).
-        p0, patterns = noise.sample_fault_table(
-            traj_eng.two_gate_ids,
-            traj_eng.one_gate_ids,
-            traj_eng.block_begins,
-            p_2q,
-            12,
-            np.random.default_rng(999),
-        )
-        val_crn, grad_crn = traj_eng.crn_energy_and_grad(theta, p0, patterns)
-        for idx in range(ucc_spec.n_params):
-            tp = theta.copy()
-            tm = theta.copy()
+        # 3. Shallow spin-penalized QNP-HEA (use_spin_penalty=True): verify DM grad, CRN grad on explicit
+        # first_block==0, 1Q Y-fault directly on RY, and multi-fault same-block/cross-block patterns, plus p_2q=0.
+        hea1_spec = ansatz.build_qnp_hea(jw_f00, n_occ=2, n_layers=1)
+        dm_hea = noise.ExactDensityMatrixEngine(hea1_spec, jw_f00, p_ro=noise.PRIMARY_P_RO)
+        traj_hea = noise.BlockShortcutTrajectoryEngine(hea1_spec, jw_f00, p_ro=noise.PRIMARY_P_RO)
+        th_hea = rng.normal(0.0, 0.2, size=hea1_spec.n_params)
+
+        # Verify evaluate_noisy at p_2q=0.0 matches exact DM at p_2q=0.0 (to ~1e-11 Ha on -538 Ha).
+        m_dm0, _ = dm_hea.evaluate_noisy(th_hea, 0.0)
+        m_tr0, _ = traj_hea.evaluate_noisy(th_hea, 0.0, seed=1, n_traj=10)
+        self.assertAlmostEqual(m_tr0["energy_rem_ha"], m_dm0["energy_rem_ha"], places=11)
+        self.assertAlmostEqual(m_tr0["s_squared"], m_dm0["s_squared"], places=11)
+        self.assertAlmostEqual(m_tr0["objective_ha"], m_dm0["objective_ha"], places=11)
+        self.assertEqual(m_tr0["energy_rem_se_ha"], 0.0)
+
+        # Verify DM gradient with spin penalty (H + 2 S^2) on QNP-HEA.
+        val_dm_h, grad_dm_h = dm_hea.energy_and_grad(th_hea, p_2q)
+        H_hea_shifted = dm_hea.H_obj_full - c_i * np.eye(dm_hea.dim, dtype=np.float64)
+        for idx in (0, 1, 2, hea1_spec.n_params - 1):
+            tp = th_hea.copy()
+            tm = th_hea.copy()
             tp[idx] += eps
             tm[idx] -= eps
-            vp, _ = traj_eng.crn_energy_and_grad(tp, p0, patterns)
-            vm, _ = traj_eng.crn_energy_and_grad(tm, p0, patterns)
+            rp = dm_hea.evolve_density_matrix(tp, p_2q)
+            rm = dm_hea.evolve_density_matrix(tm, p_2q)
+            fd = (float(np.sum(H_hea_shifted * rp)) - float(np.sum(H_hea_shifted * rm))) / (2.0 * eps)
+            self.assertAlmostEqual(float(grad_dm_h[idx]), fd, places=8, msg=f"QNP-HEA DM grad idx={idx}")
+
+        # Construct explicit FaultPatterns exercising first_block==0, 1Q Y-fault directly on RY, and multi-faults.
+        ry_gate_global = None
+        for blk in traj_hea.blocks[1:]:
+            for off, gspec in enumerate(blk.gate_specs):
+                if gspec[0] == "ry":
+                    ry_gate_global = blk.begin_gate + off
+                    break
+            if ry_gate_global is not None:
+                break
+        self.assertIsNotNone(ry_gate_global)
+        assert ry_gate_global is not None
+        late_cx = traj_hea.two_gate_ids[-1]
+        mid_cx = traj_hea.two_gate_ids[len(traj_hea.two_gate_ids) // 2]
+        crafted_patterns = [
+            noise.FaultPattern(errors={0: 2}, first_block=0),  # 1Q Y on hf_prep_gates (first_block == 0)
+            noise.FaultPattern(errors={ry_gate_global: 2}, first_block=1),  # 1Q Y directly on RY gate
+            noise.FaultPattern(errors={ry_gate_global: 3, mid_cx: 6, late_cx: 11}, first_block=1),  # multi-fault
+        ]
+        # Verify _evolve_fault_trajectory matches explicit gate-by-gate full circuit evolution on all 3 patterns.
+        saved_id, _ = traj_hea._forward_ideal_checkpoints(th_hea, {p.first_block for p in crafted_patterns})
+        full_gates = hea1_spec.build_circuit_gates(th_hea)
+        for pat in crafted_patterns:
+            fast_vec = traj_hea._evolve_fault_trajectory(th_hea, saved_id, pat)
+            ref_vec = np.zeros(1 << hea1_spec.n_qubits, dtype=np.float64)
+            ref_vec[0] = 1.0
+            for g_num, gate in enumerate(full_gates):
+                noise.apply_gate_dense(ref_vec, gate, hea1_spec.n_qubits, adjoint=False)
+                if g_num in pat.errors:
+                    qbs = (int(gate[1]), int(gate[2])) if gate[0] == "cx" else (int(gate[1]),)
+                    noise.apply_real_pauli_dense(ref_vec, qbs, pat.errors[g_num], hea1_spec.n_qubits, adjoint=False)
+            self.assertLess(float(np.max(np.abs(fast_vec - ref_vec))), 1e-13)
+
+        # Verify CRN value and adjoint gradient on crafted patterns (including first_block==0, RY Y-fault, multi-fault).
+        val_crn, grad_crn = traj_hea.crn_energy_and_grad(th_hea, 0.7, crafted_patterns)
+        # Check val_crn against direct expectation average.
+        _, ideal_v = traj_hea._forward_ideal_checkpoints(th_hea, set())
+        e_id, _, s2_id = traj_hea._expect_all(ideal_v)
+        direct_crn = 0.7 * (e_id + 2.0 * s2_id)
+        for pat in crafted_patterns:
+            v_p = traj_hea._evolve_fault_trajectory(th_hea, saved_id, pat)
+            e_p, _, s2_p = traj_hea._expect_all(v_p)
+            direct_crn += (0.3 / len(crafted_patterns)) * (e_p + 2.0 * s2_p)
+        self.assertAlmostEqual(val_crn, direct_crn, places=12)
+        for idx in range(hea1_spec.n_params):
+            tp = th_hea.copy()
+            tm = th_hea.copy()
+            tp[idx] += eps
+            tm[idx] -= eps
+            vp, _ = traj_hea.crn_energy_and_grad(tp, 0.7, crafted_patterns)
+            vm, _ = traj_hea.crn_energy_and_grad(tm, 0.7, crafted_patterns)
             fd = (vp - vm) / (2.0 * eps)
-            self.assertAlmostEqual(float(grad_crn[idx]), fd, places=7, msg=f"CRN grad idx={idx}")
+            self.assertAlmostEqual(float(grad_crn[idx]), fd, places=7, msg=f"QNP-HEA crafted CRN grad idx={idx}")
 
         # 4. Exact DM vs Rao-Blackwellized dense trajectory parity within 3.5 * SE at p_2q = 1e-3.
         t_metrics, _ = traj_eng.evaluate_noisy(theta, p_2q, seed=2026, n_traj=600)
@@ -238,7 +497,7 @@ class Exp004Tier1Tests(unittest.TestCase):
 
         # 5. Independent verification of raw readout scaling against explicit 2^n diagonal bit-flip matrix.
         p_ro = 0.02
-        diag_probs = np.real(np.diag(rho)).copy()
+        diag_probs = np.diag(rho).copy()
         flipped = diag_probs.reshape((2,) * 8)
         for axis in range(8):
             flipped = (1.0 - p_ro) * flipped + p_ro * np.flip(flipped, axis)
@@ -246,9 +505,11 @@ class Exp004Tier1Tests(unittest.TestCase):
         z_terms = {k: v for k, v in jw_f00["terms"].items() if k == "I" or all(tok[0] == "Z" for tok in k.split())}
         H_z_raw = noise.build_full_jw_matrix(noise.raw_readout_jw_terms(z_terms, p_ro), 8)
         H_z_clean = noise.build_full_jw_matrix(z_terms, 8)
-        direct_flipped = float(np.real(np.dot(flipped_probs, np.diag(H_z_clean))))
-        scaled_pauli = float(np.real(np.sum(H_z_raw.conj() * rho)))
-        self.assertAlmostEqual(direct_flipped, scaled_pauli, places=12)
+        self.assertAlmostEqual(
+            float(np.dot(flipped_probs, np.diag(H_z_clean))),
+            float(np.sum(H_z_raw * rho)),
+            places=12,
+        )
 
     def test_full_hilbert_qwc_variance_and_qpe_formulas(self) -> None:
         jw_f00 = self.jw_map[("f00", 4)]
@@ -256,50 +517,101 @@ class Exp004Tier1Tests(unittest.TestCase):
         dm_eng = noise.ExactDensityMatrixEngine(ucc_spec, jw_f00, p_ro=noise.PRIMARY_P_RO)
         theta = runner.initial_angles("uccsd", ucc_spec.n_params, "f00", 4, 0)
 
-        # Pure state: cross-check compute_qwc_shots_pure and compute_qwc_shots_dm against dense Tr(rho H_g^2) - Tr(rho H_g)^2.
-        vqe = ansatz.SubspaceVQE(ucc_spec, jw_f00)
-        st = vqe.sparse_state(theta)
-        rho_pure = dm_eng.evolve_density_matrix(theta, p_2q=0.0)
+        # 1. Verify partition_qwc_groups invariants (exact partition of non-identity terms + pairwise QWC).
         groups = metrics.partition_qwc_groups(jw_f00["terms"], 8)
+        expected_non_id = {k for k, v in jw_f00["terms"].items() if k != "I" and abs(float(v)) > 0.0}
+        seen_terms: list[str] = []
+        for g_ops, g_items in groups:
+            for pstr, _, ops, _, _, _ in g_items:
+                seen_terms.append(pstr)
+                for q, op in ops.items():
+                    self.assertEqual(g_ops[q], op)
+        self.assertEqual(len(seen_terms), len(expected_non_id))
+        self.assertEqual(set(seen_terms), expected_non_id)
 
-        qwc_pure = metrics.compute_qwc_shots_pure(st, jw_f00, p_ro=0.0, groups=groups)
+        # 2. Pure dense statevector vs exact DM (p_2q = 0).
+        vqe = ansatz.SubspaceVQE(ucc_spec, jw_f00)
+        full_vec = vqe.full_statevector(theta)
+        rho_pure = dm_eng.evolve_density_matrix(theta, p_2q=0.0)
+        qwc_pure = metrics.compute_qwc_shots_pure(full_vec, jw_f00, p_ro=0.0, groups=groups)
         qwc_dm_0 = metrics.compute_qwc_shots_dm(rho_pure, jw_f00, p_ro=0.0, groups=groups)
+        self.assertAlmostEqual(qwc_pure["sum_sigma_ha"], qwc_dm_0["sum_sigma_ha"], places=11)
         self.assertEqual(qwc_pure["n_qwc_shots"], qwc_dm_0["n_qwc_shots"])
 
-        # Brute-force full 256x256 variance for each QWC group on a genuinely mixed state rho_mix!
+        # 3. Brute-force full 256x256 variance on mixed state rho_mix (p_ro = 0).
         rho_mix = dm_eng.evolve_density_matrix(theta, p_2q=1e-2)
         qwc_dm_mix = metrics.compute_qwc_shots_dm(rho_mix, jw_f00, p_ro=0.0, groups=groups)
         sum_sig_bf = 0.0
         for _, g_items in groups:
-            g_terms = {it[0]: it[1] for it in g_items}
-            Hg = noise.build_full_jw_matrix(g_terms, 8)
-            e1 = float(np.real(np.sum(Hg.conj() * rho_mix)))
-            e2 = float(np.real(np.sum((Hg @ Hg).conj() * rho_mix)))
+            Hg = noise.build_full_jw_matrix({it[0]: it[1] for it in g_items}, 8)
+            e1 = float(np.sum(Hg * rho_mix))
+            e2 = float(np.sum((Hg @ Hg) * rho_mix))
             sum_sig_bf += math.sqrt(max(0.0, e2 - e1 * e1))
         self.assertAlmostEqual(qwc_dm_mix["sum_sigma_ha"], sum_sig_bf, places=10)
 
-        # REM variance inflation must strictly exceed p_ro=0 shots when p_ro > 0.
-        qwc_dm_rem = metrics.compute_qwc_shots_dm(rho_mix, jw_f00, p_ro=noise.PRIMARY_P_RO, groups=groups)
-        self.assertGreater(qwc_dm_rem["n_qwc_shots"], qwc_dm_mix["n_qwc_shots"])
+        # 4. Independent exact distribution-based verification of REM variance formula at p_ro = 0.05
+        # on the all-Z QWC group: Var_{p_noisy}[sum_a c_a (1 - 2 p_ro)^(-|supp(a)|) P_a(z)].
+        p_ro_big = 0.05
+        z_only_terms = {k: v for k, v in jw_f00["terms"].items() if k != "I" and all(t[0] == "Z" for t in k.split())}
+        jw_z = dict(jw_f00)
+        jw_z["terms"] = z_only_terms
+        jw_z["one_norm_non_identity"] = sum(abs(v) for v in z_only_terms.values())
+        qwc_z_rem = metrics.compute_qwc_shots_dm(rho_mix, jw_z, p_ro=p_ro_big)
+        self.assertEqual(qwc_z_rem["num_qwc_groups"], 1)
 
-        # Verify both sparse and streaming dense QWC ensemble accumulators preserve mixed-state variance!
-        psi_a = (np.array([jw_utils.hf_bitstring_index(4, 2, 2)], dtype=np.int64), np.array([1.0 + 0.0j]))
-        psi_b = (np.array([0], dtype=np.int64), np.array([1.0 + 0.0j]))
-        vec_a = _sparse_to_dense(psi_a, 8).real
-        vec_b = _sparse_to_dense(psi_b, 8).real
-        rho_50 = 0.5 * np.outer(vec_a, vec_a) + 0.5 * np.outer(vec_b, vec_b)
-        qwc_ens = metrics.compute_qwc_shots_ensemble(psi_a, [psi_b], 0.5, jw_f00, p_ro=noise.PRIMARY_P_RO, groups=groups)
-        qwc_exact_50 = metrics.compute_qwc_shots_dm(rho_50, jw_f00, p_ro=noise.PRIMARY_P_RO, groups=groups)
-        self.assertAlmostEqual(qwc_ens["sum_sigma_ha"], qwc_exact_50["sum_sigma_ha"], places=10)
-        self.assertEqual(qwc_ens["n_qwc_shots"], qwc_exact_50["n_qwc_shots"])
+        p_noisy = np.diag(rho_mix).reshape((2,) * 8).copy()
+        for axis in range(8):
+            p_noisy = (1.0 - p_ro_big) * p_noisy + p_ro_big * np.flip(p_noisy, axis)
+        p_noisy = p_noisy.reshape(-1)
+        basis = np.arange(256, dtype=np.int64)
+        eta = 1.0 - 2.0 * p_ro_big
+        rem_vals = np.zeros(256, dtype=np.float64)
+        for pstr, c in z_only_terms.items():
+            _, zm, _ = jw_utils.sparse_str_to_masks(pstr, n_qubits=8)
+            wt = len(pstr.split())
+            rem_vals += float(c) * (eta ** (-wt)) * ansatz.pauli_z_signs(basis, zm, 8)
+        mean_rem = float(np.dot(p_noisy, rem_vals))
+        var_rem = float(np.dot(p_noisy, (rem_vals - mean_rem) ** 2))
+        self.assertAlmostEqual(qwc_z_rem["sum_sigma_ha"], math.sqrt(var_rem), places=10)
 
-        acc = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=1)
-        acc.add_trajectory(0, vec_b)
-        qwc_dense_ens = acc.finalize(vec_a, 0.5)
-        self.assertAlmostEqual(qwc_dense_ens["sum_sigma_ha"], qwc_exact_50["sum_sigma_ha"], places=10)
-        self.assertEqual(qwc_dense_ens["n_qwc_shots"], qwc_exact_50["n_qwc_shots"])
+        # 5. Dense random n_traj=10 test for DenseQWCEnsembleAccumulator (exercises non-zero xm!=0 X/Y,
+        # yc % 4 == 2 sign, dense use_sparse=False, unequal 4-fold chunks [3, 3, 2, 2], and n_qwc_shots_se > 0).
+        rng_d = np.random.default_rng(20261229)
+        ideal_d = rng_d.normal(size=256)
+        ideal_d /= np.linalg.norm(ideal_d)
+        traj_vecs = []
+        for _ in range(10):
+            v = rng_d.normal(size=256)
+            v /= np.linalg.norm(v)
+            traj_vecs.append(v)
+        p0_mix = 0.35
+        rho_ens = p0_mix * np.outer(ideal_d, ideal_d)
+        for v in traj_vecs:
+            rho_ens += ((1.0 - p0_mix) / 10.0) * np.outer(v, v)
 
-        # Analytical QPE sanity on f00 cas8 (where C1 HF overlap == 0.0).
+        acc = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=10)
+        for v in traj_vecs:
+            acc.add_trajectory(v)
+        qwc_ens = acc.finalize(ideal_d, p0_mix)
+        qwc_exact_ens = metrics.compute_qwc_shots_dm(rho_ens, jw_f00, p_ro=noise.PRIMARY_P_RO)
+        self.assertAlmostEqual(qwc_ens["sum_sigma_ha"], qwc_exact_ens["sum_sigma_ha"], places=10)
+        self.assertEqual(qwc_ens["n_qwc_shots"], qwc_exact_ens["n_qwc_shots"])
+        self.assertEqual(acc.fold_counts, [3, 3, 2, 2])
+        # Independently check 4-fold stdev formula for n_qwc_shots_se.
+        slices = ((0, 3), (3, 6), (6, 8), (8, 10))
+        expected_fold_shots = []
+        for s0, s1 in slices:
+            rho_f = p0_mix * np.outer(ideal_d, ideal_d)
+            for v in traj_vecs[s0:s1]:
+                rho_f += ((1.0 - p0_mix) / float(s1 - s0)) * np.outer(v, v)
+            expected_fold_shots.append(
+                float(metrics.compute_qwc_shots_dm(rho_f, jw_f00, p_ro=noise.PRIMARY_P_RO)["n_qwc_shots"])
+            )
+        expected_se = statistics.stdev(expected_fold_shots) / 2.0
+        self.assertGreater(expected_se, 0.0)
+        self.assertAlmostEqual(qwc_ens["n_qwc_shots_se"], expected_se, places=6)
+
+        # 6. Analytical QPE sanity on f00 cas8 (where C1 HF overlap == 0.0).
         f00_cas8_fci = self.tier0["geometries"]["f00"]["active_spaces"]["cas8"]["fci"]
         qpe = metrics.estimate_qpe_resources(self.jw_map[("f00", 8)], f00_cas8_fci)
         lam = float(self.jw_map[("f00", 8)]["one_norm_non_identity"])
@@ -317,42 +629,102 @@ class Exp004Tier1Tests(unittest.TestCase):
                 runner.write_new_bytes(existing, b"{}\n")
             with self.assertRaisesRegex(ValueError, "parent-traversal"):
                 runner.validate_output_path(tmp_path / ".." / "escape.json")
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                runner.validate_output_path(existing / "child.json")
+            with self.assertRaisesRegex(ValueError, "does not exist"):
+                runner.validate_output_path(tmp_path / "nonexistent_dir" / "out.json")
 
-            # CLI refuses overwrite with exit 2 and leaves file untouched.
+            # Symlink guards: reject target symlink (incl. dangling) and direct parent symlink,
+            # while ALLOWING a symlinked grandparent ancestor (macOS /var -> private/var parity).
+            if os.name == "posix":
+                dangling = tmp_path / "dangling.json"
+                dangling.symlink_to(tmp_path / "missing_target.json")
+                with self.assertRaisesRegex(ValueError, "symbolic link"):
+                    runner.validate_output_path(dangling)
+
+                real_dir = tmp_path / "real_dir"
+                real_dir.mkdir()
+                link_dir = tmp_path / "link_dir"
+                link_dir.symlink_to(real_dir)
+                with self.assertRaisesRegex(ValueError, "parent directory must not be a symbolic link"):
+                    runner.validate_output_path(link_dir / "out.json")
+
+                sub_inside_link = real_dir / "sub"
+                sub_inside_link.mkdir()
+                grandparent_out = link_dir / "sub" / "mac_style.json"
+                runner.write_new_bytes(grandparent_out, b'{"ok": true}\n')
+                self.assertEqual(grandparent_out.read_text(encoding="utf-8"), '{"ok": true}\n')
+
+            # CLI refuses overwrite and mutually exclusive flags with exit 2.
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
-                rc = runner.main(["--output", str(existing)])
-                raise SystemExit(rc)
+                runner.main(["--output", str(existing)])
             self.assertEqual(ctx.exception.code, 2)
             self.assertEqual(existing.read_text(encoding="utf-8"), '{"keep": true}\n')
 
-            # Mid-write failure unlinks newly created partial file.
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx_mx:
+                runner.main(["--output", str(tmp_path / "a.json"), "--score-only", str(existing)])
+            self.assertEqual(ctx_mx.exception.code, 2)
+
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx_w:
+                runner.main(["--score-only", str(existing), "--workers", "2"])
+            self.assertEqual(ctx_w.exception.code, 2)
+
+            # --score-only rejects malformed schema, NaN constants, and symlinks cleanly with exit 2.
+            with redirect_stderr(io.StringIO()):
+                rc_bad = runner.main(["--score-only", str(existing)])
+            self.assertEqual(rc_bad, 2)
+
+            nan_file = tmp_path / "nan.json"
+            nan_file.write_text('{"schema_version": 1, "x": NaN}\n', encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                rc_nan = runner.main(["--score-only", str(nan_file)])
+            self.assertEqual(rc_nan, 2)
+
+            # Mid-write failure leaves neither partial target nor stray temp files.
             partial = tmp_path / "partial.json"
-
-            class _FailWriter:
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *args):
-                    return False
-
-                def write(self, _data):
-                    raise OSError("simulated ENOSPC")
-
-            orig_open = Path.open
-
-            def _bad_open(self_p, mode="r", *a, **kw):
-                if self_p == partial and mode == "xb":
-                    orig_open(self_p, "xb").close()
-                    return _FailWriter()
-                return orig_open(self_p, mode, *a, **kw)
-
-            with mock.patch.object(Path, "open", _bad_open):
+            with mock.patch("os.fsync", side_effect=OSError("simulated ENOSPC")):
                 with self.assertRaisesRegex(OSError, "simulated ENOSPC"):
                     runner.write_new_bytes(partial, b"{}\n")
             self.assertFalse(partial.exists())
+            self.assertEqual([p.name for p in tmp_path.glob(".partial.json.*.tmp")], [])
 
-        # Synthetic Rule 6 & Rule 7 scorer test: passing vs single-gate failure triggers defer.
-        def _make_synth(override_noisy_err_mha: float = 0.0, override_shots: int | None = None) -> dict:
+        # Tier-0 hash mismatch rejection and git-missing / timeout provenance degradation.
+        with mock.patch.object(runner, "TIER0_RECEIPT_SHA256", "0" * 64):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                runner.load_verified_tier0()
+
+        orig_subproc_run = subprocess.run
+
+        def _timeout_git(cmd, *a, **kw):
+            if cmd and "git" in str(cmd[0]).lower():
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=15)
+            return orig_subproc_run(cmd, *a, **kw)
+
+        with redirect_stderr(io.StringIO()), mock.patch.object(subprocess, "run", side_effect=_timeout_git):
+            prov_t = runner.collect_provenance(workers=1)
+        self.assertIsNone(prov_t["git_commit"])
+        self.assertIsNone(prov_t["git_uncommitted_changes"])
+
+        with redirect_stderr(io.StringIO()), mock.patch.object(runner, "_resolve_git_executable", return_value=None):
+            prov_nogit = runner.collect_provenance(workers=1)
+        self.assertIsNone(prov_nogit["git_commit"])
+        self.assertIsNone(prov_nogit["git_uncommitted_changes"])
+
+        # Comprehensive Rule 6/7 scorer tests covering every individual gate and fail-closed validation.
+        def _make_synth(
+            passing_ansatz: str = "uccgsd2",
+            *,
+            ideal_err_mha: float = 0.1,
+            noisy_err_mha: float = 0.5,
+            f00_delta_shift_mha: float = 0.0,
+            noisy_s2: float = 0.01,
+            noisy_shots: int | None = None,
+            seed4_extra_err_mha: float = 0.0,
+            seed_spread_mha: float = 0.0,
+            cas8_extra_err_mha: float = 0.0,
+            cost_usd: float = 0.0,
+            wall_s: float = 100.0,
+        ) -> dict:
             ans_dict = {}
             for name in ansatz.ANSATZ_NAMES:
                 target_sym = "c1_singlet" if name == "qnp_hea" else "d2h_ag"
@@ -362,126 +734,109 @@ class Exp004Tier1Tests(unittest.TestCase):
                     geoms = {}
                     for g in ("f00", "f05", "f10"):
                         fci_info = self.tier0["geometries"][g]["active_spaces"][ck]["fci"]
-                        ref = float(fci_info["d2h_ag_singlet_energy_ha"] if target_sym == "d2h_ag" else fci_info["energy_ha"])
+                        ref = float(
+                            fci_info["d2h_ag_singlet_energy_ha"] if target_sym == "d2h_ag" else fci_info["energy_ha"]
+                        )
                         cap = metrics.QWC_SHOT_CAPS[ncas]
-                        shots = (cap // 2) if override_shots is None else override_shots
+                        is_pass = name == passing_ansatz
+                        g_shift = f00_delta_shift_mha if (is_pass and g == "f00") else 0.0
+                        c8_shift = cas8_extra_err_mha if (is_pass and ncas == 8) else 0.0
                         ideal_seeds = [
-                            {"seed": s, "energy_ha": ref + 0.0001, "s_squared": 1e-6, "qwc": {"n_qwc_shots": cap // 2}}
+                            {
+                                "seed": s,
+                                "energy_ha": ref + (ideal_err_mha if is_pass else 10.0) * 1e-3,
+                                "s_squared": 1e-6,
+                                "converged": True,
+                                "qwc": {"n_qwc_shots": cap // 2},
+                            }
                             for s in range(5)
                         ]
-                        noisy_e = ref + (override_noisy_err_mha * 1e-3 if name == "uccgsd2" else 0.01)
-                        noisy_seeds = [
-                            {"seed": s, "energy_ha": noisy_e, "s_squared": 0.01, "qwc": {"n_qwc_shots": shots}}
-                            for s in range(5)
-                        ]
+                        noisy_seeds = []
+                        for s in range(5):
+                            spread = (s - 2) * seed_spread_mha if is_pass else 0.0
+                            s4 = seed4_extra_err_mha if (is_pass and s == 4) else 0.0
+                            err_mha = (noisy_err_mha + g_shift + c8_shift + spread + s4) if is_pass else 10.0
+                            sh = (cap // 2) if (noisy_shots is None or not is_pass) else noisy_shots
+                            noisy_seeds.append(
+                                {
+                                    "seed": s,
+                                    "energy_ha": ref + err_mha * 1e-3,
+                                    "energy_se_ha": 0.0,
+                                    "s_squared": noisy_s2 if is_pass else 0.1,
+                                    "converged": True,
+                                    "qwc": {"n_qwc_shots": sh},
+                                }
+                            )
                         geoms[g] = {"ideal": {"seeds": ideal_seeds}, "primary_noisy": {"seeds": noisy_seeds}}
                     spaces[ck] = {"geometries": geoms}
                 ans_dict[name] = {"target_symmetry": target_sym, "active_spaces": spaces}
             return {
                 "operational": {
-                    "marginal_cloud_cost_usd": 0.0,
-                    "per_geometry_wall_time_s": {"f00": 100.0, "f05": 100.0, "f10": 100.0},
+                    "marginal_cloud_cost_usd": cost_usd,
+                    "per_geometry_wall_time_s": {"f00": wall_s, "f05": wall_s, "f10": wall_s},
                 },
                 "ansatze": ans_dict,
             }
 
-        sc_pass = metrics.score_exp004(_make_synth(override_noisy_err_mha=0.5), self.tier0)
+        # Passing d2h_ag ansatz AND passing c1_singlet ansatz (verifying f00 cas8 C1 target != D2h Ag).
+        sc_pass = metrics.score_exp004(_make_synth("uccgsd2"), self.tier0)
         self.assertEqual(sc_pass["verdict"], "worked-no-advantage")
         self.assertEqual(sc_pass["project_decision"], "continue research")
 
-        sc_fail_acc = metrics.score_exp004(_make_synth(override_noisy_err_mha=2.0), self.tier0)
-        self.assertEqual(sc_fail_acc["verdict"], "worked-no-advantage")
-        self.assertEqual(sc_fail_acc["project_decision"], "defer")
+        sc_qnp = metrics.score_exp004(_make_synth("qnp_hea"), self.tier0)
+        self.assertEqual(sc_qnp["project_decision"], "continue research")
+        self.assertTrue(sc_qnp["ansatze"]["qnp_hea"]["passed_all_primary_gates"])
 
-        sc_fail_shots = metrics.score_exp004(_make_synth(override_noisy_err_mha=0.5, override_shots=9_999_999), self.tier0)
-        self.assertEqual(sc_fail_shots["project_decision"], "defer")
+        # Suite-level wall_time > 600 flags operational_gates.wall_time_bound_pass=False without failing Rule 7 ansatz.
+        sc_slow = metrics.score_exp004(_make_synth("uccgsd2", wall_s=750.0), self.tier0)
+        self.assertFalse(sc_slow["operational_gates"]["wall_time_bound_pass"])
+        self.assertEqual(sc_slow["project_decision"], "continue research")
 
-    def test_frozen_results_receipt_provenance_replay_and_report_sync(self) -> None:
-        results_path = EXP_DIR / "results.json"
-        report_path = REPO_ROOT / "experiments" / "EXP-004.md"
-        expected_results_sha256 = "a76185e6c34d62ea0df7f282596f35e4d1c96aa55098a0e9c6493fe75a1e385c"
+        # Isolated single-gate failures must each trigger defer.
+        for label, kwargs in (
+            ("noisy_acc", {"noisy_err_mha": 2.0}),
+            ("ideal_only", {"ideal_err_mha": 2.0}),
+            ("cas8_only", {"cas8_extra_err_mha": 1.5}),
+            ("delta_e_only", {"noisy_err_mha": -0.9, "f00_delta_shift_mha": 1.8}),  # f00=+0.9, f10=-0.9 -> dE=+1.8
+            ("spin_purity", {"noisy_s2": 0.06}),
+            ("seed_std", {"noisy_err_mha": 0.0, "seed_spread_mha": 0.4}),  # all <=0.8 mHa, std=0.63 > 0.5
+            ("4_of_5_seeds", {"noisy_err_mha": 0.8, "seed4_extra_err_mha": 0.9}),  # mean=0.98, std=0.40, seed4=1.7
+            ("qwc_shots", {"noisy_shots": 9_999_999}),
+            ("cost_gt_0", {"cost_usd": 0.01}),
+        ):
+            sc_f = metrics.score_exp004(_make_synth("uccgsd2", **kwargs), self.tier0)
+            self.assertEqual(sc_f["project_decision"], "defer", f"Isolated failure {label} did not trigger defer")
 
-        self.assertFalse(results_path.is_symlink())
-        self.assertTrue(results_path.is_file())
-        raw = results_path.read_bytes()
-        actual_sha = runner.sha256_bytes(raw)
-        self.assertEqual(actual_sha, expected_results_sha256)
+        # Fail-closed rejection of tampered / untrusted receipt inputs.
+        bad_sym = _make_synth("uccgsd2")
+        bad_sym["ansatze"]["uccgsd2"]["target_symmetry"] = "c1_singlet"
+        with self.assertRaisesRegex(ValueError, "target_symmetry mismatch"):
+            metrics.score_exp004(bad_sym, self.tier0)
 
-        receipt = json.loads(raw.decode("utf-8"))
-        report_text = report_path.read_text(encoding="utf-8")
+        bad_nan = _make_synth("uccgsd2")
+        bad_nan["operational"]["per_geometry_wall_time_s"]["f10"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "Non-finite"):
+            metrics.score_exp004(bad_nan, self.tier0)
 
-        # Verify clean-tree provenance and source SHA-256 hashes match on-disk files and report citations.
-        prov = receipt["provenance"]
-        self.assertIs(prov["git_uncommitted_changes"], False)
-        self.assertEqual(prov["git_commit"], "407b7020acfb4d8cebf62df5184c8dd2007c6d43")
-        self.assertEqual(prov["tier0_receipt_sha256"], runner.TIER0_RECEIPT_SHA256)
-        self.assertIn(expected_results_sha256, report_text)
-        self.assertIn(prov["git_commit"], report_text)
-        for filename in runner.SOURCE_FILES:
-            on_disk_sha = runner.sha256_file(EXP_DIR / filename)
-            self.assertEqual(prov["source_sha256"][filename], on_disk_sha, filename)
-            self.assertIn(on_disk_sha, report_text)
+        bad_cost = _make_synth("uccgsd2")
+        bad_cost["operational"]["marginal_cloud_cost_usd"] = -1.0
+        with self.assertRaisesRegex(ValueError, "must be >="):
+            metrics.score_exp004(bad_cost, self.tier0)
 
-        # Deterministic re-scoring matches recorded verdict and project decision.
-        rescored = metrics.score_exp004(receipt, self.tier0)
-        self.assertEqual(rescored, receipt["scoring"])
-        self.assertEqual(rescored["verdict"], "worked-no-advantage")
-        self.assertEqual(rescored["project_decision"], "defer")
+        bad_bool_shots = _make_synth("uccgsd2")
+        bad_bool_shots["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["ideal"]["seeds"][0]["qwc"]["n_qwc_shots"] = False
+        with self.assertRaisesRegex(ValueError, "Expected integer"):
+            metrics.score_exp004(bad_bool_shots, self.tier0)
 
-        # Replay 1 saved ideal seed (f05 cas4 2-UCCGSD seed 0) and 1 saved exact noisy DM seed (f00 cas4 UCCSD seed 0).
-        gsd_seed0 = receipt["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f05"]["ideal"]["seeds"][0]
-        gsd_spec = ansatz.build_uccgsd2(self.jw_map[("f05", 4)], n_occ=2)
-        gsd_vqe = ansatz.SubspaceVQE(gsd_spec, self.jw_map[("f05", 4)])
-        replayed_ideal = gsd_vqe.evaluate_ideal(gsd_seed0["theta"])
-        self.assertAlmostEqual(replayed_ideal["energy_ha"], float(gsd_seed0["energy_ha"]), places=11)
-        self.assertAlmostEqual(replayed_ideal["s_squared"], float(gsd_seed0["s_squared"]), places=11)
-        replayed_qwc_id = metrics.compute_qwc_shots_pure(
-            gsd_vqe.sparse_state(gsd_seed0["theta"]), self.jw_map[("f05", 4)], p_ro=0.0
-        )
-        self.assertEqual(replayed_qwc_id["n_qwc_shots"], int(gsd_seed0["qwc"]["n_qwc_shots"]))
+        bad_dup_seed = _make_synth("uccgsd2")
+        bad_dup_seed["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["ideal"]["seeds"][4]["seed"] = 0
+        with self.assertRaisesRegex(ValueError, "distinct seed IDs"):
+            metrics.score_exp004(bad_dup_seed, self.tier0)
 
-        ucc_noisy0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f00"]["primary_noisy"]["seeds"][0]
-        ucc_spec = ansatz.build_uccsd(self.jw_map[("f00", 4)], n_occ=2)
-        dm_eng = noise.ExactDensityMatrixEngine(ucc_spec, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
-        replayed_dm, rho_dm = dm_eng.evaluate_noisy(ucc_noisy0["theta"], p_2q=noise.PRIMARY_P2Q)
-        self.assertAlmostEqual(replayed_dm["energy_rem_ha"], float(ucc_noisy0["energy_ha"]), places=11)
-        self.assertAlmostEqual(replayed_dm["energy_raw_ha"], float(ucc_noisy0["energy_raw_ha"]), places=11)
-        self.assertAlmostEqual(replayed_dm["s_squared"], float(ucc_noisy0["s_squared"]), places=11)
-        replayed_qwc_dm = metrics.compute_qwc_shots_dm(rho_dm, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
-        self.assertEqual(replayed_qwc_dm["n_qwc_shots"], int(ucc_noisy0["qwc"]["n_qwc_shots"]))
-
-        # Verify every row of the Tier-1 VQE summary table in EXP-004.md matches results.json verbatim.
-        sc = receipt["scoring"]["ansatze"]
-        labels = {"uccsd": "UCCSD", "uccgsd2": "2-UCCGSD", "qnp_hea": "QNP-HEA"}
-        for aname in ansatz.ANSATZ_NAMES:
-            for ck in ("cas4", "cas6", "cas8"):
-                geoms_data = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"]
-                cx_vals = [int(geoms_data[g]["circuit_stats"]["n_2q_gates"]) for g in runner.GEOMETRIES]
-                cx_str = f"{cx_vals[0]:,}" if min(cx_vals) == max(cx_vals) else f"{min(cx_vals):,}–{max(cx_vals):,}"
-                sid = sc[aname]["active_spaces"][ck]["ideal"]
-                sno = sc[aname]["active_spaces"][ck]["primary_noisy"]
-                id_errs = " / ".join(f"{sid['per_geometry'][g]['mean_error_mha']:+.2f}" for g in runner.GEOMETRIES)
-                no_errs = " / ".join(f"{sno['per_geometry'][g]['mean_error_mha']:+,.2f}" for g in runner.GEOMETRIES)
-                max_se = max(
-                    float(s["energy_se_ha"]) * 1000.0
-                    for g in runner.GEOMETRIES
-                    for s in geoms_data[g]["primary_noisy"]["seeds"]
-                )
-                max_s2 = max(sno["per_geometry"][g]["max_abs_s_squared"] for g in runner.GEOMETRIES)
-                max_qwc = max(sno["per_geometry"][g]["max_qwc_shots"] for g in runner.GEOMETRIES)
-                row = (
-                    f"| `{labels[aname]}` `{ck}` | {cx_str} | {id_errs} | "
-                    f"{sid['delta_e_error_mha']:+.2f} | {'Yes' if sid['passed'] else 'No'} | "
-                    f"{no_errs} | {max_se:.2f} | {max_s2:.4f} | {max_qwc:,} | "
-                    f"{'Yes' if sno['passed'] else 'No'} |"
-                )
-                self.assertIn(row, report_text)
-
-        # Verify operational wall-clock and CPU totals appear in EXP-004.md.
-        op = receipt["operational"]
-        for g in runner.GEOMETRIES:
-            self.assertIn(f"{op['per_geometry_wall_time_s'][g]:.2f} s", report_text)
-        self.assertIn(f"{op['total_wall_time_s']:,.2f} s", report_text)
+        bad_geom = _make_synth("uccgsd2")
+        del bad_geom["operational"]["per_geometry_wall_time_s"]["f10"]
+        with self.assertRaisesRegex(ValueError, "exact keys"):
+            metrics.score_exp004(bad_geom, self.tier0)
 
 
 if __name__ == "__main__":

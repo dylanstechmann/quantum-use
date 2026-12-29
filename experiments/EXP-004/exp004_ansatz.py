@@ -1,25 +1,32 @@
-"""Ansatze, exact 1Q/CX gate compilations, and fast block shortcuts for EXP-004 Tier-1.
+"""Ansatze, exact 1Q/CX gate compilations, and subspace VQE for EXP-004 Tier-1.
 
 Implements the three preregistered VQE ansatze on the frozen [Cu2O2]2+ Jordan-Wigner
 Hamiltonians (blocked alpha-then-beta spin-orbital ordering inherited from jw_utils.py):
-  1. ``uccsd``   : k = 1 D2h-symmetric spin-flip-symmetric UCCSD targeting the D2h ^1 Ag singlet.
-  2. ``uccgsd2`` : k = 2 D2h-symmetric generalized spin-flip-symmetric UCCGSD targeting D2h ^1 Ag.
+  1. ``uccsd``   : k = 1 D2h-symmetric UCCSD targeting the D2h ^1 Ag singlet (exact spin-flip
+                   symmetry on singles, paired doubles, same-spin doubles, and disjoint
+                   opposite-spin doubles; 2nd-order Strang Trotterization with O(theta^3)
+                   approximate spin-flip symmetry on non-disjoint semi-diagonal doubles).
+  2. ``uccgsd2`` : k = 2 D2h-symmetric generalized UCCGSD targeting D2h ^1 Ag (excluding
+                   spin-exchange identity pairs p == s and q == r; 2-primitive exact
+                   factorization on commuting disjoint opposite-spin doubles and 2nd-order
+                   Strang Trotterization on non-disjoint opposite-spin doubles).
   3. ``qnp_hea`` : Anselmetti et al. (New J. Phys. 23, 113010, 2021) local nearest-neighbor
                    particle-conserving QNP brickwall HEA (|S| = 0, 18 CX/block, 100% real)
                    optimized on H + 2.0 * S^2 targeting the lowest C1 singlet.
 
 Every fermionic single excitation compiles to an exact (2 + 2|S|) CX gate sequence and every
 fermionic double excitation compiles to the exact Yordanov et al. (PRA 102, 062612, 2020)
-(14 + 2|S|) CX gate sequence, matching the fast analytical block shortcuts to < 1e-13 across
-the entire 2^n Hilbert space (including error-shifted particle sectors).
+(14 + 2|S|) CX gate sequence, matching the fast dense analytical block shortcuts to < 1e-13
+across the entire 2^n Hilbert space (including error-shifted particle sectors).
 """
 
 from __future__ import annotations
 
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
@@ -28,9 +35,11 @@ from scipy.sparse import csr_matrix
 import jw_utils
 
 __all__ = (
-    "AMPLITUDE_PRUNE_TOL",
     "ANSATZ_NAMES",
     "HEA_LAYERS",
+    "HEA_LAYERS_CAS4",
+    "HEA_LAYERS_CAS6",
+    "HEA_LAYERS_CAS8",
     "SPIN_PENALTY",
     "UCC_GSD_LAYERS",
     "AnsatzSpec",
@@ -38,15 +47,8 @@ __all__ = (
     "Gate",
     "GateSpec",
     "ParamGroup",
-    "SparseState",
     "SubspaceVQE",
-    "apply_circuit_sparse",
-    "apply_gate_adjoint_sparse",
-    "apply_gate_sparse",
-    "apply_pauli_sparse",
-    "apply_primitive_deriv_dot_sparse",
-    "apply_primitive_sparse",
-    "apply_ry_deriv_sparse",
+    "bit_parity",
     "build_ansatz",
     "build_qnp_hea",
     "build_uccgsd2",
@@ -54,24 +56,53 @@ __all__ = (
     "compute_cx_depth",
     "double_excitation_gate_specs",
     "excitation_parity_spec",
-    "hf_sparse_state",
-    "make_place_buffer",
+    "hf_bitstring_index",
+    "instantiate_gate_specs",
+    "pauli_z_signs",
     "single_excitation_gate_specs",
-    "sparse_inner_real",
 )
 
 Gate = tuple[Any, ...]
 # GateSpec encodes either a static gate ("x", q), ("h", q), ("cx", c, t) or a
 # parameterized rotation ("ry", q, coeff) whose angle is coeff * theta.
 GateSpec = tuple[Any, ...]
-SparseState = tuple[np.ndarray, np.ndarray]
 
 ANSATZ_NAMES = ("uccsd", "uccgsd2", "qnp_hea")
 SPIN_PENALTY = 2.0
 UCC_GSD_LAYERS = 2
-HEA_LAYERS = {4: 6, 6: 8, 8: 8}
-AMPLITUDE_PRUNE_TOL = 1e-13
-_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+# Scalar per-space constants so tools/check_scope_drift.py pins each HEA depth explicitly.
+HEA_LAYERS_CAS4 = 6
+HEA_LAYERS_CAS6 = 8
+HEA_LAYERS_CAS8 = 8
+HEA_LAYERS = {4: HEA_LAYERS_CAS4, 6: HEA_LAYERS_CAS6, 8: HEA_LAYERS_CAS8}
+
+
+def bit_parity(values: np.ndarray, n_qubits: int) -> np.ndarray:
+    """Vectorized popcount(values) mod 2 for integer bitstrings of width <= n_qubits."""
+    if not (1 <= n_qubits <= 62):
+        raise ValueError(f"n_qubits must lie in [1, 62], got {n_qubits}")
+    x = np.asarray(values, dtype=np.int64).copy()
+    shift = 1
+    while shift < n_qubits:
+        x ^= x >> shift
+        shift <<= 1
+    return (x & 1).astype(np.int64)
+
+
+def pauli_z_signs(values: np.ndarray, z_mask: int, n_qubits: int) -> np.ndarray:
+    """Return (-1)^popcount(values & z_mask) as a float64 array."""
+    if z_mask == 0:
+        return np.ones(len(values), dtype=np.float64)
+    return 1.0 - 2.0 * bit_parity(np.asarray(values, dtype=np.int64) & int(z_mask), n_qubits).astype(
+        np.float64
+    )
+
+
+def hf_bitstring_index(n_orb: int, n_alpha: int, n_beta: int) -> int:
+    """Return the blocked-ordering Hartree-Fock bitstring index for (n_alpha, n_beta)."""
+    if not (0 <= n_alpha <= n_orb and 0 <= n_beta <= n_orb):
+        raise ValueError(f"Invalid occupations ({n_alpha}, {n_beta}) for n_orb={n_orb}")
+    return ((1 << n_alpha) - 1) | (((1 << n_beta) - 1) << n_orb)
 
 
 def excitation_parity_spec(
@@ -100,7 +131,7 @@ def excitation_parity_spec(
     parity_mask = xor_prefix & ~active_mask
     parity_qubits = tuple(q for q in range(n_qubits) if (parity_mask >> q) & 1)
 
-    # Compute exact constant JW sign on minimal occupied state z0 = sum(1 << q for q in src)
+    # Exact constant JW sign on minimal occupied state z0 = sum(1 << q for q in src)
     # applying operators right-to-left: a_src[0], (a_src[1]), (a_dst[1]^dag), a_dst[0]^dag.
     cur = sum(1 << q for q in src)
     sign = 1
@@ -211,7 +242,6 @@ class ExcitationPrimitive:
     scale: float
     n_qubits: int
     parity_mask: int
-    parity_qubits: tuple[int, ...]
     sign: int
     src_mask: int
     dst_mask: int
@@ -245,7 +275,6 @@ class ExcitationPrimitive:
             scale=float(scale),
             n_qubits=n_qubits,
             parity_mask=parity_mask,
-            parity_qubits=parity_qubits,
             sign=sign,
             src_mask=src_mask,
             dst_mask=dst_mask,
@@ -368,10 +397,35 @@ def _finalize_ansatz(
     )
 
 
+def _opposite_spin_double_primitives(
+    p0: int, q0: int, r0: int, s0: int, n_orb: int, n_q: int
+) -> tuple[ExcitationPrimitive, ...]:
+    """Compile spin-flip pair (p0_a q0_b -> r0_a s0_b) + (q0_a p0_b -> s0_a r0_b).
+
+    When {p0, q0, r0, s0} are 4 distinct spatial orbitals, the two spin-orbital generators act on
+    disjoint even-parity supports and commute identically, so exact 2-primitive factorization
+    exp(t T1) exp(t T2) is both exact and spin-flip symmetric (zero redundant 3rd primitive).
+    When spin-orbitals are shared (non-disjoint semi-diagonal pairs), [T1, T2] != 0 and we use
+    a 3-primitive (0.5, 1.0, 0.5) 2nd-order Strang splitting, which suppresses spin-flip symmetry
+    breaking from O(theta^2) to O(theta^3).
+    """
+    if len({p0, q0, r0, s0}) == 4:
+        return (
+            ExcitationPrimitive.make((p0, q0 + n_orb), (r0, s0 + n_orb), 1.0, n_q),
+            ExcitationPrimitive.make((q0, p0 + n_orb), (s0, r0 + n_orb), 1.0, n_q),
+        )
+    return (
+        ExcitationPrimitive.make((p0, q0 + n_orb), (r0, s0 + n_orb), 0.5, n_q),
+        ExcitationPrimitive.make((q0, p0 + n_orb), (s0, r0 + n_orb), 1.0, n_q),
+        ExcitationPrimitive.make((p0, q0 + n_orb), (r0, s0 + n_orb), 0.5, n_q),
+    )
+
+
 def build_uccsd(jw_obj: dict[str, Any], n_occ: int) -> AnsatzSpec:
-    """Build k = 1 D2h-symmetric spin-flip-symmetric UCCSD targeting D2h ^1 Ag."""
+    """Build k = 1 D2h-symmetric UCCSD targeting D2h ^1 Ag."""
     n_orb = int(jw_obj["n_spatial_orbitals"])
     n_q = 2 * n_orb
+    # PySCF stores D2h irreps as 0-indexed Z_2^3 integers (0..7), so bitwise XOR is group product.
     orbsym = [int(x) for x in jw_obj["active_orbsym_pyscf"]]
     groups: list[ParamGroup] = []
 
@@ -389,7 +443,7 @@ def build_uccsd(jw_obj: dict[str, Any], n_occ: int) -> AnsatzSpec:
                     )
                 )
 
-    # D2h-allowed spin-flip-symmetric doubles (paired, semi-diagonal, and distinct).
+    # D2h-allowed doubles (paired, semi-diagonal 2nd-order Strang, and commuting disjoint).
     for i in range(n_occ):
         for j in range(i, n_occ):
             for va in range(n_occ, n_orb):
@@ -407,43 +461,27 @@ def build_uccsd(jw_obj: dict[str, Any], n_occ: int) -> AnsatzSpec:
                         groups.append(
                             ParamGroup.make(
                                 f"Ds_{i}_{va}_{vb}",
-                                (
-                                    ExcitationPrimitive.make((i, i + n_orb), (va, vb + n_orb), 0.5, n_q),
-                                    ExcitationPrimitive.make((i, i + n_orb), (vb, va + n_orb), 1.0, n_q),
-                                    ExcitationPrimitive.make((i, i + n_orb), (va, vb + n_orb), 0.5, n_q),
-                                ),
+                                _opposite_spin_double_primitives(i, i, va, vb, n_orb, n_q),
                             )
                         )
                     elif i < j and va == vb:
                         groups.append(
                             ParamGroup.make(
                                 f"Ds_{i}_{j}_{va}",
-                                (
-                                    ExcitationPrimitive.make((i, j + n_orb), (va, va + n_orb), 0.5, n_q),
-                                    ExcitationPrimitive.make((j, i + n_orb), (va, va + n_orb), 1.0, n_q),
-                                    ExcitationPrimitive.make((i, j + n_orb), (va, va + n_orb), 0.5, n_q),
-                                ),
+                                _opposite_spin_double_primitives(i, j, va, va, n_orb, n_q),
                             )
                         )
                     else:
                         groups.append(
                             ParamGroup.make(
                                 f"Dab1_{i}_{j}_{va}_{vb}",
-                                (
-                                    ExcitationPrimitive.make((i, j + n_orb), (va, vb + n_orb), 0.5, n_q),
-                                    ExcitationPrimitive.make((j, i + n_orb), (vb, va + n_orb), 1.0, n_q),
-                                    ExcitationPrimitive.make((i, j + n_orb), (va, vb + n_orb), 0.5, n_q),
-                                ),
+                                _opposite_spin_double_primitives(i, j, va, vb, n_orb, n_q),
                             )
                         )
                         groups.append(
                             ParamGroup.make(
                                 f"Dab2_{i}_{j}_{va}_{vb}",
-                                (
-                                    ExcitationPrimitive.make((i, j + n_orb), (vb, va + n_orb), 0.5, n_q),
-                                    ExcitationPrimitive.make((j, i + n_orb), (va, vb + n_orb), 1.0, n_q),
-                                    ExcitationPrimitive.make((i, j + n_orb), (vb, va + n_orb), 0.5, n_q),
-                                ),
+                                _opposite_spin_double_primitives(i, j, vb, va, n_orb, n_q),
                             )
                         )
                         groups.append(
@@ -462,7 +500,7 @@ def build_uccsd(jw_obj: dict[str, Any], n_occ: int) -> AnsatzSpec:
 
 
 def build_uccgsd2(jw_obj: dict[str, Any], n_occ: int, k: int = UCC_GSD_LAYERS) -> AnsatzSpec:
-    """Build k-layer (default k = 2) D2h-symmetric generalized spin-flip-symmetric UCCGSD."""
+    """Build k-layer (default k = 2) D2h-symmetric generalized UCCGSD targeting D2h ^1 Ag."""
     if k < 1:
         raise ValueError(f"k must be >= 1, got {k}")
     n_orb = int(jw_obj["n_spatial_orbitals"])
@@ -495,13 +533,22 @@ def build_uccgsd2(jw_obj: dict[str, Any], n_occ: int, k: int = UCC_GSD_LAYERS) -
                     )
                 )
 
-        # Generalized non-paired opposite-spin D2h doubles (excluding 1-body p==r or q==s).
+        # Generalized non-paired opposite-spin D2h doubles.
+        # Exclude 1-body overlaps (p == r or q == s), paired doubles (p == q and r == s),
+        # diagonal no-ops ((p, q) == (r, s)), and spin-exchange no-ops (p == s and q == r, where
+        # T2 = -T1 makes the spin-flip-symmetric combination cancel identically to I).
         seen_ab: set[tuple[tuple[int, int], tuple[int, int]]] = set()
         for p in range(n_orb):
             for q in range(n_orb):
                 for r in range(n_orb):
                     for s in range(n_orb):
-                        if (p, q) == (r, s) or (p == q and r == s) or p == r or q == s:
+                        if (
+                            (p, q) == (r, s)
+                            or (p == q and r == s)
+                            or (p == s and q == r)
+                            or p == r
+                            or q == s
+                        ):
                             continue
                         if (orbsym[p] ^ orbsym[q] ^ orbsym[r] ^ orbsym[s]) != 0:
                             continue
@@ -518,11 +565,7 @@ def build_uccgsd2(jw_obj: dict[str, Any], n_occ: int, k: int = UCC_GSD_LAYERS) -
                         groups.append(
                             ParamGroup.make(
                                 f"L{layer}_GDab_{p0}_{q0}_{r0}_{s0}",
-                                (
-                                    ExcitationPrimitive.make((p0, q0 + n_orb), (r0, s0 + n_orb), 0.5, n_q),
-                                    ExcitationPrimitive.make((q0, p0 + n_orb), (s0, r0 + n_orb), 1.0, n_q),
-                                    ExcitationPrimitive.make((p0, q0 + n_orb), (r0, s0 + n_orb), 0.5, n_q),
-                                ),
+                                _opposite_spin_double_primitives(p0, q0, r0, s0, n_orb, n_q),
                             )
                         )
 
@@ -603,7 +646,7 @@ def build_ansatz(name: str, jw_obj: dict[str, Any], n_occ: int) -> AnsatzSpec:
 
 
 class SubspaceVQE:
-    """Exact noiseless statevector VQE inside D2h ^1 Ag (UCCSD/2-UCCGSD) or (n_occ, n_occ) (HEA)."""
+    """Exact noiseless statevector VQE inside D2h Ag (UCCSD/2-UCCGSD) or (n_occ, n_occ) (HEA)."""
 
     def __init__(self, spec: AnsatzSpec, jw_obj: dict[str, Any]) -> None:
         self.spec = spec
@@ -612,7 +655,6 @@ class SubspaceVQE:
         n_occ = spec.n_occ
         H_fock, full_basis = jw_utils.build_fock_sector_matrix(jw_obj, n_occ, n_occ)
         S2_fock, _ = jw_utils.build_fock_sector_matrix(jw_utils.build_s2_jw(n_orb), n_occ, n_occ)
-        self.full_basis = full_basis
 
         if spec.target_symmetry == "d2h_ag":
             sym = np.zeros(len(full_basis), dtype=np.int64)
@@ -631,7 +673,7 @@ class SubspaceVQE:
         self.H_obj_sub: csr_matrix = (
             (self.H_sub + spec.spin_penalty * self.S2_sub).tocsr() if spec.use_spin_penalty else self.H_sub
         )
-        hf_z = jw_utils.hf_bitstring_index(n_orb, n_occ, n_occ)
+        hf_z = hf_bitstring_index(n_orb, n_occ, n_occ)
         self.hf_sub_idx = int(np.searchsorted(self.sub_basis, hf_z))
         if self.hf_sub_idx >= len(self.sub_basis) or int(self.sub_basis[self.hf_sub_idx]) != hf_z:
             raise RuntimeError("HF determinant missing from VQE subspace")
@@ -668,11 +710,7 @@ class SubspaceVQE:
                 ia = ia[ok]
                 ib = ib[ok]
                 za_ok = za[ok]
-                if prim.parity_mask == 0:
-                    sgn = np.full(len(ia), float(prim.sign), dtype=np.float64)
-                else:
-                    par = jw_utils._bit_parity(za_ok & prim.parity_mask, spec.n_qubits)
-                    sgn = float(prim.sign) * (1.0 - 2.0 * par.astype(np.float64))
+                sgn = float(prim.sign) * pauli_z_signs(za_ok, prim.parity_mask, spec.n_qubits)
                 ops.append((ia, ib, sgn, prim.scale))
             self._group_ops.append(ops)
 
@@ -698,10 +736,12 @@ class SubspaceVQE:
                 psi = self._apply_op(psi, ia, ib, sgn, sc * th)
         return psi
 
-    def sparse_state(self, theta: Sequence[float]) -> SparseState:
+    def full_statevector(self, theta: Sequence[float]) -> np.ndarray:
+        """Scatter subspace amplitudes onto a full-2^n real float64 statevector."""
         psi = self.statevector(theta)
-        keep = np.abs(psi) > AMPLITUDE_PRUNE_TOL
-        return self.sub_basis[keep].astype(np.int64, copy=True), psi[keep].astype(np.complex128, copy=True)
+        full = np.zeros(1 << self.spec.n_qubits, dtype=np.float64)
+        full[self.sub_basis] = psi
+        return full
 
     def evaluate_ideal(self, theta: Sequence[float]) -> dict[str, float]:
         psi = self.statevector(theta)
@@ -743,6 +783,8 @@ class SubspaceVQE:
         t_wall0 = time.perf_counter()
         t_cpu0 = time.process_time()
 
+        # Subtract constant identity_coeff (~ -538 Ha) so L-BFGS-B's relative ftol stopping test
+        # scales against correlation energy (~0.2 Ha) instead of stalling on nuclear/core offset.
         def _shifted_obj(x: np.ndarray) -> tuple[float, np.ndarray]:
             val, grad = self.energy_and_grad(x)
             return val - self.identity_coeff, grad
@@ -757,6 +799,7 @@ class SubspaceVQE:
         t_wall = time.perf_counter() - t_wall0
         t_cpu = time.process_time() - t_cpu0
         metrics = self.evaluate_ideal(res.x)
+        grad_inf = float(np.max(np.abs(res.jac))) if res.jac is not None and len(res.jac) > 0 else 0.0
         return {
             "theta": [float(x) for x in res.x],
             "energy_ha": metrics["energy_ha"],
@@ -764,238 +807,10 @@ class SubspaceVQE:
             "objective_ha": metrics["objective_ha"],
             "nit": int(res.nit),
             "nfev": int(res.nfev),
+            "status": int(res.status),
+            "grad_inf_norm": grad_inf,
             "converged": bool(res.success),
             "message": str(res.message),
             "wall_time_s": float(t_wall),
             "cpu_time_s": float(t_cpu),
         }
-
-
-# --- Sparse full-2^n statevector operations (O(1) lookup table for n_qubits <= 16) ------------
-
-
-def make_place_buffer(n_qubits: int) -> np.ndarray:
-    if not (1 <= n_qubits <= 16):
-        raise ValueError(f"Sparse lookup buffer supports 1 <= n_qubits <= 16, got {n_qubits}")
-    return np.full(1 << n_qubits, -1, dtype=np.int32)
-
-
-def hf_sparse_state(n_orb: int, n_occ: int) -> SparseState:
-    hf_z = jw_utils.hf_bitstring_index(n_orb, n_occ, n_occ)
-    return np.array([hf_z], dtype=np.int64), np.array([1.0 + 0.0j], dtype=np.complex128)
-
-
-def _prune_sparse(keys: np.ndarray, amps: np.ndarray) -> SparseState:
-    if len(keys) <= 64:
-        return keys, amps
-    keep = (amps.real * amps.real + amps.imag * amps.imag) > (AMPLITUDE_PRUNE_TOL * AMPLITUDE_PRUNE_TOL)
-    if np.all(keep):
-        return keys, amps
-    return keys[keep], amps[keep]
-
-
-def _mix_sparse_1q(
-    state: SparseState,
-    q: int,
-    m00: complex,
-    m01: complex,
-    m10: complex,
-    m11: complex,
-    place: np.ndarray,
-) -> SparseState:
-    keys, amps = state
-    if len(keys) == 0:
-        return keys, amps
-    bit = (keys >> q) & 1
-    partners = keys ^ (1 << q)
-    place[keys] = np.arange(len(keys), dtype=np.int32)
-    ppos = place[partners]
-    place[keys] = -1
-
-    absent = np.flatnonzero(ppos < 0)
-    partner_amp = np.where(ppos >= 0, amps[np.maximum(ppos, 0)], 0.0j)
-    own = np.where(bit == 0, m00, m11)
-    across = np.where(bit == 0, m01, m10)
-    mixed = own * amps + across * partner_amp
-
-    if len(absent) == 0:
-        return _prune_sparse(keys, mixed)
-
-    new_factor = np.where(bit[absent] == 0, m10, m01)
-    added_amps = new_factor * amps[absent]
-    out_keys = np.concatenate((keys, partners[absent]))
-    out_amps = np.concatenate((mixed, added_amps))
-    return _prune_sparse(out_keys, out_amps)
-
-
-def apply_gate_sparse(state: SparseState, gate: Gate, place: np.ndarray) -> SparseState:
-    """Apply an elementary gate ('x', 'h', 'ry', 'cx') to a full-2^n SparseState."""
-    kind = gate[0]
-    keys, amps = state
-    if kind == "x":
-        return keys ^ (1 << gate[1]), amps
-    if kind == "cx":
-        c, t = gate[1], gate[2]
-        return keys ^ (((keys >> c) & 1) << t), amps
-    if kind == "h":
-        return _mix_sparse_1q(
-            state, gate[1], _INV_SQRT2, _INV_SQRT2, _INV_SQRT2, -_INV_SQRT2, place
-        )
-    if kind == "ry":
-        half = 0.5 * float(gate[2])
-        c, s = math.cos(half), math.sin(half)
-        return _mix_sparse_1q(state, gate[1], c, -s, s, c, place)
-    raise ValueError(f"Unsupported gate: {gate!r}")
-
-
-def apply_gate_adjoint_sparse(state: SparseState, gate: Gate, place: np.ndarray) -> SparseState:
-    """Apply the exact adjoint U^dag of an elementary gate to a SparseState."""
-    if gate[0] == "ry":
-        return apply_gate_sparse(state, ("ry", gate[1], -float(gate[2])), place)
-    return apply_gate_sparse(state, gate, place)
-
-
-def apply_ry_deriv_sparse(state: SparseState, q: int, place: np.ndarray) -> SparseState:
-    """Apply d(RY(a))/da * RY(-a) = (1/2) * [[0, -1], [1, 0]] on qubit q."""
-    return _mix_sparse_1q(state, q, 0.0, -0.5, 0.5, 0.0, place)
-
-
-def apply_pauli_sparse(state: SparseState, qubits: Sequence[int], code: int) -> SparseState:
-    """Apply exact Hermitian 1Q or 2Q Pauli operator encoded in base 4 (0=I, 1=X, 2=Y, 3=Z)."""
-    keys, amps = state
-    x_mask = 0
-    z_mask = 0
-    y_count = 0
-    c = int(code)
-    for q in reversed(qubits):
-        c, digit = divmod(c, 4)
-        if digit in (1, 2):
-            x_mask |= 1 << q
-        if digit in (2, 3):
-            z_mask |= 1 << q
-        if digit == 2:
-            y_count += 1
-    phase = (1j) ** (y_count % 4)
-    if z_mask:
-        parity = np.zeros(len(keys), dtype=np.int64)
-        rem = z_mask
-        while rem:
-            lsb = rem & -rem
-            q = lsb.bit_length() - 1
-            parity ^= (keys >> q) & 1
-            rem ^= lsb
-        amps = amps * (phase * (1.0 - 2.0 * parity))
-    elif phase != 1.0:
-        amps = amps * phase
-    if x_mask:
-        keys = keys ^ x_mask
-    return keys, amps
-
-
-def apply_primitive_sparse(
-    state: SparseState, prim: ExcitationPrimitive, theta: float, place: np.ndarray
-) -> SparseState:
-    """Exact full-2^n analytical block shortcut for one ExcitationPrimitive."""
-    keys, amps = state
-    if len(keys) == 0:
-        return keys, amps
-    phi = prim.scale * float(theta)
-    c, s = math.cos(phi), math.sin(phi)
-    if abs(s) <= 1e-15 and c > 0.0:
-        return keys, amps
-
-    is_a = ((keys & prim.src_mask) == prim.src_mask) & ((keys & prim.dst_mask) == 0)
-    is_b = ((keys & prim.dst_mask) == prim.dst_mask) & ((keys & prim.src_mask) == 0)
-    active_idx = np.flatnonzero(is_a | is_b)
-    if len(active_idx) == 0:
-        return keys, amps
-
-    active_keys = keys[active_idx]
-    partners = active_keys ^ prim.flip_mask
-    place[keys] = np.arange(len(keys), dtype=np.int32)
-    ppos = place[partners]
-    place[keys] = -1
-
-    absent_local = np.flatnonzero(ppos < 0)
-    partner_amp = np.where(ppos >= 0, amps[np.maximum(ppos, 0)], 0.0j)
-    if prim.parity_mask == 0:
-        eff_sign = np.full(len(active_idx), float(prim.sign), dtype=np.float64)
-    else:
-        par = jw_utils._bit_parity(active_keys & prim.parity_mask, prim.n_qubits)
-        eff_sign = float(prim.sign) * (1.0 - 2.0 * par.astype(np.float64))
-
-    dir_sign = np.where(is_a[active_idx], -1.0, 1.0) * eff_sign
-    out_amps = amps.copy()
-    out_amps[active_idx] = c * amps[active_idx] + s * dir_sign * partner_amp
-
-    if len(absent_local) == 0:
-        return _prune_sparse(keys, out_amps)
-
-    added_keys = partners[absent_local]
-    added_amps = (-dir_sign[absent_local] * s) * amps[active_idx[absent_local]]
-    out_keys = np.concatenate((keys, added_keys))
-    out_amps = np.concatenate((out_amps, added_amps))
-    return _prune_sparse(out_keys, out_amps)
-
-
-def apply_primitive_deriv_dot_sparse(
-    lam: SparseState, psi_after: SparseState, prim: ExcitationPrimitive, place: np.ndarray
-) -> float:
-    """Return Re(<lam | (scale * G_prim) | psi_after>) for exact sparse adjoint differentiation."""
-    p_keys, p_amps = psi_after
-    l_keys, l_amps = lam
-    if len(p_keys) == 0 or len(l_keys) == 0:
-        return 0.0
-
-    is_a = ((p_keys & prim.src_mask) == prim.src_mask) & ((p_keys & prim.dst_mask) == 0)
-    is_b = ((p_keys & prim.dst_mask) == prim.dst_mask) & ((p_keys & prim.src_mask) == 0)
-    active_idx = np.flatnonzero(is_a | is_b)
-    if len(active_idx) == 0:
-        return 0.0
-
-    active_keys = p_keys[active_idx]
-    target_keys = active_keys ^ prim.flip_mask
-    place[l_keys] = np.arange(len(l_keys), dtype=np.int32)
-    lpos = place[target_keys]
-    place[l_keys] = -1
-
-    hit = lpos >= 0
-    if not np.any(hit):
-        return 0.0
-
-    hit_idx = active_idx[hit]
-    hit_keys = active_keys[hit]
-    if prim.parity_mask == 0:
-        eff_sign = float(prim.sign)
-    else:
-        par = jw_utils._bit_parity(hit_keys & prim.parity_mask, prim.n_qubits)
-        eff_sign = float(prim.sign) * (1.0 - 2.0 * par.astype(np.float64))
-
-    # G |a> = +eff_sign |b>, G |b> = -eff_sign |a>.
-    sgn_to_target = np.where(is_a[hit_idx], 1.0, -1.0) * eff_sign
-    dot = np.sum(l_amps[lpos[hit]].conj() * (sgn_to_target * p_amps[hit_idx]))
-    return float(prim.scale * np.real(dot))
-
-
-def sparse_inner_real(a: SparseState, b: SparseState, place: np.ndarray) -> float:
-    """Return Re(<a | b>) between two full-2^n SparseStates."""
-    ak, aa = a
-    bk, ba = b
-    if len(ak) == 0 or len(bk) == 0:
-        return 0.0
-    place[ak] = np.arange(len(ak), dtype=np.int32)
-    pos = place[bk]
-    place[ak] = -1
-    hit = pos >= 0
-    if not np.any(hit):
-        return 0.0
-    return float(np.real(np.sum(aa[pos[hit]].conj() * ba[hit])))
-
-
-def apply_circuit_sparse(
-    state: SparseState, gates: Sequence[Gate], place: np.ndarray
-) -> SparseState:
-    cur = state
-    for gate in gates:
-        cur = apply_gate_sparse(cur, gate, place)
-    return cur

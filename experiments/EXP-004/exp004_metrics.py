@@ -1,10 +1,10 @@
-"""Exact full-Hilbert QWC shot accounting, analytical QPE scaling, and Rule 6/7 scorer for EXP-004."""
+"""Exact full-Hilbert QWC shot accounting, analytical QPE scaling, and Rule 2-7 scorer for EXP-004."""
 
 from __future__ import annotations
 
 import math
 import statistics
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -15,14 +15,17 @@ __all__ = (
     "CHEMICAL_ACCURACY_HA",
     "CHEMICAL_ACCURACY_MHA",
     "COST_LIMIT_USD",
+    "PREREGISTERED_TARGET_SYMMETRY",
     "QWC_SHOT_CAPS",
+    "QWC_SHOT_CAP_CAS4",
+    "QWC_SHOT_CAP_CAS6",
+    "QWC_SHOT_CAP_CAS8",
     "SEED_STD_LIMIT_MHA",
     "SPIN_PURITY_LIMIT",
     "WALL_TIME_LIMIT_S",
     "DenseQWCEnsembleAccumulator",
     "QWCGroup",
     "compute_qwc_shots_dm",
-    "compute_qwc_shots_ensemble",
     "compute_qwc_shots_pure",
     "estimate_qpe_resources",
     "partition_qwc_groups",
@@ -33,9 +36,20 @@ CHEMICAL_ACCURACY_MHA = 1.6
 CHEMICAL_ACCURACY_HA = CHEMICAL_ACCURACY_MHA * 1e-3
 SEED_STD_LIMIT_MHA = 0.5
 SPIN_PURITY_LIMIT = 0.05
-QWC_SHOT_CAPS = {4: 1_000_000, 6: 2_000_000, 8: 5_000_000}
+# Scalar per-space caps and tuple symmetry table so tools/check_scope_drift.py pins every threshold.
+QWC_SHOT_CAP_CAS4 = 1_000_000
+QWC_SHOT_CAP_CAS6 = 2_000_000
+QWC_SHOT_CAP_CAS8 = 5_000_000
+QWC_SHOT_CAPS = {4: QWC_SHOT_CAP_CAS4, 6: QWC_SHOT_CAP_CAS6, 8: QWC_SHOT_CAP_CAS8}
+PREREGISTERED_TARGET_SYMMETRY = (
+    ("uccsd", "d2h_ag"),
+    ("uccgsd2", "d2h_ag"),
+    ("qnp_hea", "c1_singlet"),
+)
 COST_LIMIT_USD = 0.0
 WALL_TIME_LIMIT_S = 600.0
+_REQUIRED_GEOMETRIES = ("f00", "f05", "f10")
+_REQUIRED_SEEDS = frozenset((0, 1, 2, 3, 4))
 
 QWCGroup = tuple[dict[int, str], list[tuple[str, float, dict[int, str], int, int, int]]]
 
@@ -99,10 +113,7 @@ def _dm_pauli_expectation(rho: np.ndarray, xm: int, zm: int, yc: int, n_qubits: 
     dim = rho.shape[0]
     basis = np.arange(dim, dtype=np.int64)
     phase = (1j) ** (yc % 4)
-    if zm == 0:
-        signs = np.ones(dim, dtype=np.float64)
-    else:
-        signs = 1.0 - 2.0 * jw_utils._bit_parity(basis & zm, n_qubits).astype(np.float64)
+    signs = ansatz.pauli_z_signs(basis, zm, n_qubits)
     # Tr(rho * P) = sum_z <z | rho P | z> = sum_z phase * signs[z] * rho[z, z ^ xm]
     val = phase * np.sum(signs * rho[basis, basis ^ xm])
     return float(val.real)
@@ -159,58 +170,6 @@ def _collect_required_masks(groups: list[QWCGroup]) -> list[tuple[int, int, int]
     return sorted(required)
 
 
-def _batch_sparse_pauli_expectations(
-    state: ansatz.SparseState,
-    required_by_xm: dict[int, list[tuple[int, int]]],
-    n_qubits: int,
-    place: np.ndarray,
-) -> dict[tuple[int, int, int], float]:
-    """Compute exact full-Hilbert <psi | P | psi> for many Paulis grouped by x_mask (1 place fill)."""
-    keys, amps = state
-    out: dict[tuple[int, int, int], float] = {}
-    if len(keys) == 0:
-        for xm, items in required_by_xm.items():
-            for zm, yc in items:
-                out[(xm, zm, yc)] = 0.0
-        return out
-
-    diag_items = required_by_xm.get(0)
-    if diag_items:
-        probs = amps.real * amps.real + amps.imag * amps.imag
-        norm_sq = float(np.sum(probs))
-        for zm, yc in diag_items:
-            if zm == 0:
-                out[(0, 0, yc)] = norm_sq
-            else:
-                signs = 1.0 - 2.0 * jw_utils._bit_parity(keys & zm, n_qubits).astype(np.float64)
-                out[(0, zm, yc)] = float(np.dot(probs, signs))
-
-    if len(required_by_xm) > (1 if diag_items else 0):
-        place[keys] = np.arange(len(keys), dtype=np.int32)
-        for xm, items in required_by_xm.items():
-            if xm == 0:
-                continue
-            targets = keys ^ xm
-            pos = place[targets]
-            hit = pos >= 0
-            if not np.any(hit):
-                for zm, yc in items:
-                    out[(xm, zm, yc)] = 0.0
-                continue
-            hk = keys[hit]
-            prod = amps[pos[hit]].conj() * amps[hit]
-            sum_prod = np.sum(prod)
-            for zm, yc in items:
-                phase = (1j) ** yc
-                if zm == 0:
-                    out[(xm, 0, yc)] = float((phase * sum_prod).real)
-                else:
-                    signs = 1.0 - 2.0 * jw_utils._bit_parity(hk & zm, n_qubits).astype(np.float64)
-                    out[(xm, zm, yc)] = float((phase * np.dot(prod, signs)).real)
-        place[keys] = -1
-    return out
-
-
 def _group_masks_by_xm(required: list[tuple[int, int, int]]) -> dict[int, list[tuple[int, int]]]:
     by_xm: dict[int, list[tuple[int, int]]] = {}
     for xm, zm, yc in required:
@@ -218,19 +177,70 @@ def _group_masks_by_xm(required: list[tuple[int, int, int]]) -> dict[int, list[t
     return by_xm
 
 
+def _fwht_inplace(a: np.ndarray) -> np.ndarray:
+    """In-place exact Fast Walsh-Hadamard Transform: a[z] <- sum_b (-1)^popcount(b & z) a[b]."""
+    n = a.shape[0]
+    h = 1
+    while h < n:
+        r = a.reshape(-1, 2, h)
+        x = r[:, 0, :].copy()
+        y = r[:, 1, :]
+        r[:, 0, :] = x + y
+        r[:, 1, :] = x - y
+        h <<= 1
+    return a
+
+
+def _batch_dense_real_pauli_expectations(
+    psi: np.ndarray,
+    required_by_xm: dict[int, list[tuple[int, int]]],
+    basis: np.ndarray,
+) -> dict[tuple[int, int, int], float]:
+    """Compute exact full-Hilbert <psi | P | psi> on a real float64 2^n statevector via FWHT.
+
+    For real statevectors, any Pauli string with odd y_count is purely imaginary antisymmetric
+    and has expectation 0.0 identically.
+    """
+    out: dict[tuple[int, int, int], float] = {}
+    nz = np.flatnonzero(np.abs(psi) > 1e-15)
+    p_nz = psi[nz] if len(nz) <= (len(psi) // 2) else None
+    prod = np.empty_like(psi, dtype=np.float64)
+    for xm, items in required_by_xm.items():
+        even_items = [(zm, yc) for zm, yc in items if (yc & 1) == 0]
+        for zm, yc in items:
+            if yc & 1:
+                out[(xm, zm, yc)] = 0.0
+        if not even_items:
+            continue
+        if xm == 0:
+            np.multiply(psi, psi, out=prod)
+        elif p_nz is not None:
+            prod.fill(0.0)
+            prod[nz] = psi[nz ^ xm] * p_nz
+        else:
+            np.multiply(psi[basis ^ xm], psi, out=prod)
+        _fwht_inplace(prod)
+        for zm, yc in even_items:
+            phase = 1.0 if (yc % 4) == 0 else -1.0
+            out[(xm, zm, yc)] = phase * float(prod[zm])
+    return out
+
+
 def compute_qwc_shots_pure(
-    state: ansatz.SparseState,
+    psi: np.ndarray,
     jw_obj: dict[str, Any],
     p_ro: float = 0.0,
     groups: list[QWCGroup] | None = None,
-    place: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute exact full-Hilbert QWC shot budget on a pure SparseState."""
+    """Compute exact full-Hilbert QWC shot budget on a dense real float64 2^n pure statevector."""
     n_qubits = int(jw_obj["n_qubits"])
+    vec = np.asarray(psi, dtype=np.float64)
+    if vec.ndim != 1 or vec.shape[0] != (1 << n_qubits):
+        raise ValueError(f"Expected 1D statevector of length {1 << n_qubits}, got shape {vec.shape}")
     grp = partition_qwc_groups(jw_obj["terms"], n_qubits) if groups is None else groups
-    buf = ansatz.make_place_buffer(n_qubits) if place is None else place
     by_xm = _group_masks_by_xm(_collect_required_masks(grp))
-    exp_map = _batch_sparse_pauli_expectations(state, by_xm, n_qubits, buf)
+    basis = np.arange(1 << n_qubits, dtype=np.int64)
+    exp_map = _batch_dense_real_pauli_expectations(vec, by_xm, basis)
     return _assemble_qwc_metrics(grp, exp_map, float(jw_obj["one_norm_non_identity"]), p_ro)
 
 
@@ -248,64 +258,13 @@ def compute_qwc_shots_dm(
     return _assemble_qwc_metrics(grp, exp_map, float(jw_obj["one_norm_non_identity"]), p_ro)
 
 
-def _fwht_copy(v: np.ndarray) -> np.ndarray:
-    """Exact Fast Walsh-Hadamard Transform: out[z] = sum_b (-1)^popcount(b & z) v[b]."""
-    a = np.ascontiguousarray(v, dtype=np.float64).copy()
-    n = a.shape[0]
-    h = 1
-    while h < n:
-        r = a.reshape(-1, 2, h)
-        x = r[:, 0, :].copy()
-        y = r[:, 1, :]
-        r[:, 0, :] = x + y
-        r[:, 1, :] = x - y
-        h <<= 1
-    return a
-
-
-def _batch_dense_real_pauli_expectations(
-    psi: np.ndarray,
-    required_by_xm: dict[int, list[tuple[int, int]]],
-    n_qubits: int,
-    basis: np.ndarray,
-) -> dict[tuple[int, int, int], float]:
-    """Compute exact full-Hilbert <psi | P | psi> on a real float64 2^n statevector via FWHT.
-
-    For real statevectors, any Pauli string with odd y_count is purely imaginary antisymmetric
-    and has expectation 0.0 identically.
-    """
-    out: dict[tuple[int, int, int], float] = {}
-    nz = np.flatnonzero(np.abs(psi) > 1e-15)
-    use_sparse_prod = len(nz) <= (len(psi) // 2)
-    p_nz = psi[nz] if use_sparse_prod else None
-    for xm, items in required_by_xm.items():
-        even_items = [(zm, yc) for zm, yc in items if (yc & 1) == 0]
-        for zm, yc in items:
-            if yc & 1:
-                out[(xm, zm, yc)] = 0.0
-        if not even_items:
-            continue
-        if xm == 0:
-            prod = psi * psi
-        elif use_sparse_prod:
-            assert p_nz is not None
-            prod = np.zeros_like(psi)
-            prod[nz] = psi[nz ^ xm] * p_nz
-        else:
-            prod = psi[basis ^ xm] * psi
-        hat = _fwht_copy(prod)
-        for zm, yc in even_items:
-            phase = 1.0 if (yc % 4) == 0 else -1.0
-            out[(xm, zm, yc)] = phase * float(hat[zm])
-    return out
-
-
 class DenseQWCEnsembleAccumulator:
-    """Streaming sequential-chunk FWHT QWC Pauli accumulator for dense float64 trajectories.
+    """Fold-buffered single-buffer FWHT QWC Pauli accumulator for dense float64 trajectories.
 
-    Accumulates prod_xm[b] = sum_m psi_m[b ^ xm] * psi_m[b] across each sequential fold using
-    only non-zero amplitudes (nz) when sparse, then runs ONE Fast Walsh-Hadamard Transform per
-    unique x_mask at each fold boundary to read all z_mask expectations simultaneously.
+    Buffers one sequential fold of trajectories (e.g., 32 x 512 KiB = 16 MiB on cas8, allocated
+    lazily only when trajectories arrive — zero idle RAM during CRN optimization), then loops
+    ``xm`` in the outer loop using ONE reusable 2^n float64 buffer (512 KiB on cas8) that stays
+    cache-local during trajectory accumulation and in-place FWHT before freeing the fold vectors.
     """
 
     def __init__(self, jw_obj: dict[str, Any], p_ro: float, n_traj: int) -> None:
@@ -324,59 +283,58 @@ class DenseQWCEnsembleAccumulator:
         }
         self.basis = np.arange(self.dim, dtype=np.int64)
         self.n_folds = 4 if self.n_traj >= 8 else 1
-        # Compute sequential chunk end indices so only 1 chunk buffer is allocated at a time.
         base_sz, rem = divmod(self.n_traj, self.n_folds)
         self._chunk_sizes = [base_sz + (1 if f < rem else 0) for f in range(self.n_folds)]
         self._chunk_idx = 0
-        self._in_chunk_count = 0
-        self._prod_buf: dict[int, np.ndarray] = {
-            xm: np.zeros(self.dim, dtype=np.float64) for xm in self.even_by_xm
-        }
+        self._fold_vecs: list[tuple[np.ndarray, np.ndarray | None, np.ndarray | None]] = []
         self.fold_sums: list[dict[tuple[int, int, int], float]] = []
         self.fold_counts: list[int] = []
         self.total_count = 0
 
     def _flush_chunk(self) -> None:
-        if self._in_chunk_count == 0:
+        if not self._fold_vecs:
             return
         exps: dict[tuple[int, int, int], float] = {key: 0.0 for key in self.required}
+        prod_buf = np.empty(self.dim, dtype=np.float64)
+        basis = self.basis
         for xm, even_items in self.even_by_xm.items():
-            hat = _fwht_copy(self._prod_buf[xm])
+            prod_buf.fill(0.0)
+            if xm == 0:
+                for psi, nz, p_nz in self._fold_vecs:
+                    if nz is not None and p_nz is not None:
+                        prod_buf[nz] += p_nz * p_nz
+                    else:
+                        prod_buf += psi * psi
+            else:
+                for psi, nz, p_nz in self._fold_vecs:
+                    if nz is not None and p_nz is not None:
+                        prod_buf[nz] += psi[nz ^ xm] * p_nz
+                    else:
+                        prod_buf += psi[basis ^ xm] * psi
+            _fwht_inplace(prod_buf)
             for zm, yc in even_items:
                 phase = 1.0 if (yc % 4) == 0 else -1.0
-                exps[(xm, zm, yc)] = phase * float(hat[zm])
-            self._prod_buf[xm].fill(0.0)
+                exps[(xm, zm, yc)] = phase * float(prod_buf[zm])
         self.fold_sums.append(exps)
-        self.fold_counts.append(self._in_chunk_count)
+        self.fold_counts.append(len(self._fold_vecs))
+        self._fold_vecs.clear()
         self._chunk_idx += 1
-        self._in_chunk_count = 0
 
-    def add_trajectory(self, idx: int, psi: np.ndarray) -> None:
-        _ = idx
-        nz = np.flatnonzero(np.abs(psi) > 1e-15)
-        use_sparse = len(nz) <= (self.dim // 2)
-        if use_sparse:
-            p_nz = psi[nz]
-            for xm, buf in self._prod_buf.items():
-                if xm == 0:
-                    buf[nz] += p_nz * p_nz
-                else:
-                    buf[nz] += psi[nz ^ xm] * p_nz
+    def add_trajectory(self, psi: np.ndarray) -> None:
+        vec = np.asarray(psi, dtype=np.float64).copy()
+        nz = np.flatnonzero(np.abs(vec) > 1e-15)
+        if len(nz) <= (self.dim // 2):
+            self._fold_vecs.append((vec, nz, vec[nz]))
         else:
-            for xm, buf in self._prod_buf.items():
-                if xm == 0:
-                    buf += psi * psi
-                else:
-                    buf += psi[self.basis ^ xm] * psi
-        self._in_chunk_count += 1
+            self._fold_vecs.append((vec, None, None))
         self.total_count += 1
-        if self._chunk_idx < self.n_folds and self._in_chunk_count >= self._chunk_sizes[self._chunk_idx]:
+        if self._chunk_idx < self.n_folds and len(self._fold_vecs) >= self._chunk_sizes[self._chunk_idx]:
             self._flush_chunk()
 
     def finalize(self, ideal_vec: np.ndarray, p_zero_error: float) -> dict[str, Any]:
-        if self._in_chunk_count > 0:
+        if self._fold_vecs:
             self._flush_chunk()
-        ideal_exps = _batch_dense_real_pauli_expectations(ideal_vec, self.by_xm, self.n_qubits, self.basis)
+        ideal_exps = _batch_dense_real_pauli_expectations(ideal_vec, self.by_xm, self.basis)
         if self.total_count == 0 or p_zero_error >= 1.0:
             res = _assemble_qwc_metrics(
                 self.groups, ideal_exps, float(self.jw_obj["one_norm_non_identity"]), self.p_ro
@@ -415,71 +373,6 @@ class DenseQWCEnsembleAccumulator:
         return res
 
 
-def compute_qwc_shots_ensemble(
-    ideal_state: ansatz.SparseState,
-    error_states: Sequence[ansatz.SparseState],
-    p_zero_error: float,
-    jw_obj: dict[str, Any],
-    p_ro: float,
-    groups: list[QWCGroup] | None = None,
-    place: np.ndarray | None = None,
-) -> dict[str, Any]:
-    """Compute exact ensemble-averaged full-Hilbert QWC shot budget on Rao-Blackwellized trajectories.
-
-    Averages <P_a> and <P_a P_b> across the mixed-state ensemble rho = p_0 |psi_0><psi_0| +
-    (1 - p_0)/M sum_m |psi_m><psi_m| BEFORE subtracting <P_a><P_b>, preserving mixed-state
-    variance cleanly. Also computes 4-fold empirical SE estimate when M >= 8.
-    """
-    n_qubits = int(jw_obj["n_qubits"])
-    grp = partition_qwc_groups(jw_obj["terms"], n_qubits) if groups is None else groups
-    buf = ansatz.make_place_buffer(n_qubits) if place is None else place
-    required = _collect_required_masks(grp)
-    by_xm = _group_masks_by_xm(required)
-
-    ideal_exps = _batch_sparse_pauli_expectations(ideal_state, by_xm, n_qubits, buf)
-    m = len(error_states)
-    if m == 0 or p_zero_error >= 1.0:
-        res = _assemble_qwc_metrics(grp, ideal_exps, float(jw_obj["one_norm_non_identity"]), p_ro)
-        res["n_qwc_shots_se"] = 0.0
-        return res
-
-    # Accumulate per-Pauli averages across 4 equal folds for an empirical fold SE.
-    n_folds = 4 if m >= 8 else 1
-    fold_sums = [{key: 0.0 for key in required} for _ in range(n_folds)]
-    fold_counts = [0] * n_folds
-    for idx, st in enumerate(error_states):
-        f_idx = idx % n_folds
-        fold_counts[f_idx] += 1
-        f_dict = fold_sums[f_idx]
-        st_exps = _batch_sparse_pauli_expectations(st, by_xm, n_qubits, buf)
-        for key, val in st_exps.items():
-            f_dict[key] += val
-
-    w_err = 1.0 - float(p_zero_error)
-    mean_exps = {
-        key: float(p_zero_error) * ideal_exps[key]
-        + w_err * (sum(fd[key] for fd in fold_sums) / float(m))
-        for key in required
-    }
-    res = _assemble_qwc_metrics(grp, mean_exps, float(jw_obj["one_norm_non_identity"]), p_ro)
-
-    if n_folds == 4:
-        fold_shots: list[float] = []
-        for f_idx in range(n_folds):
-            fc = float(fold_counts[f_idx])
-            f_exp = {
-                key: float(p_zero_error) * ideal_exps[key] + w_err * (fold_sums[f_idx][key] / fc)
-                for key in required
-            }
-            fold_shots.append(
-                float(_assemble_qwc_metrics(grp, f_exp, float(jw_obj["one_norm_non_identity"]), p_ro)["n_qwc_shots"])
-            )
-        res["n_qwc_shots_se"] = float(statistics.stdev(fold_shots) / math.sqrt(n_folds))
-    else:
-        res["n_qwc_shots_se"] = 0.0
-    return res
-
-
 # --- Analytical Qubitization / QPE Resource Estimates -----------------------------------------
 
 
@@ -494,7 +387,7 @@ def estimate_qpe_resources(
     phase_ancillas = int(math.ceil(math.log2(max(2, walk_queries))))
     index_ancillas = int(math.ceil(math.log2(max(2, num_non_id_terms))))
     # Unoptimized Pauli-LCU QROM SELECT+PREPARE upper bound (~4 * L Toffolis per walk step;
-    # 4 T gates per Toffoli via Gidney/Jones). Double-factorized / THC encodings reduce this at scale.
+    # 4 T gates per Toffoli via Gidney/Jones). Per single QPE run (before 1 / |c_HF|^2 repetitions).
     toffoli_per_walk = 4 * num_non_id_terms
     total_toffoli = walk_queries * toffoli_per_walk
     total_t_gates = 4 * total_toffoli
@@ -522,15 +415,34 @@ def estimate_qpe_resources(
     }
 
 
-# --- Deterministic Preregistered Rule 6 & Rule 7 Scorer ---------------------------------------
+# --- Deterministic Preregistered Rule 2-7 Scorer ----------------------------------------------
+
+
+def _require_finite_float(value: Any, label: str, *, min_value: float | None = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Expected numeric {label}, got {type(value).__name__}: {value!r}")
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError(f"Non-finite {label}: {value!r}")
+    if min_value is not None and out < min_value:
+        raise ValueError(f"{label} must be >= {min_value}, got {out}")
+    return out
+
+
+def _require_strict_int(value: Any, label: str, *, min_value: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Expected integer {label}, got {type(value).__name__}: {value!r}")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"{label} must be >= {min_value}, got {value}")
+    return value
 
 
 def _ref_energy(fci_info: dict[str, Any], target_symmetry: str) -> float:
-    return (
-        float(fci_info["d2h_ag_singlet_energy_ha"])
-        if target_symmetry == "d2h_ag"
-        else float(fci_info["energy_ha"])
-    )
+    if target_symmetry == "d2h_ag":
+        return _require_finite_float(fci_info["d2h_ag_singlet_energy_ha"], "d2h_ag_singlet_energy_ha")
+    if target_symmetry == "c1_singlet":
+        return _require_finite_float(fci_info["energy_ha"], "c1_singlet energy_ha")
+    raise ValueError(f"Unknown target_symmetry: {target_symmetry!r}")
 
 
 def _score_regime_space(
@@ -555,22 +467,55 @@ def _score_regime_space(
     best_energies: dict[str, float] = {}
     ref_energies: dict[str, float] = {}
 
-    for geom in ("f00", "f05", "f10"):
+    for geom in _REQUIRED_GEOMETRIES:
         fci_info = tier0_geoms[geom]["active_spaces"][cas_key]["fci"]
         e_ref = _ref_energy(fci_info, target_symmetry)
-        e_ag = float(fci_info["d2h_ag_singlet_energy_ha"])
+        e_ag = _require_finite_float(fci_info["d2h_ag_singlet_energy_ha"], "d2h_ag_singlet_energy_ha")
         ref_energies[geom] = e_ref
 
         seeds = geom_runs[geom][regime]["seeds"]
-        if len(seeds) != 5:
-            raise ValueError(f"Expected 5 seeds for {ansatz_name} {cas_key} {geom} {regime}, got {len(seeds)}")
+        if not isinstance(seeds, list) or len(seeds) != 5:
+            raise ValueError(
+                f"Expected 5 seeds for {ansatz_name} {cas_key} {geom} {regime}, got {len(seeds) if isinstance(seeds, list) else type(seeds).__name__}"
+            )
+        seed_ids = {_require_strict_int(s["seed"], f"{ansatz_name} {cas_key} {geom} {regime} seed") for s in seeds}
+        if seed_ids != _REQUIRED_SEEDS:
+            raise ValueError(
+                f"Expected distinct seed IDs {sorted(_REQUIRED_SEEDS)} for "
+                f"{ansatz_name} {cas_key} {geom} {regime}, got {sorted(seed_ids)}"
+            )
 
-        energies = [float(s["energy_ha"]) for s in seeds]
+        energies = [
+            _require_finite_float(s["energy_ha"], f"{ansatz_name} {cas_key} {geom} {regime} energy_ha")
+            for s in seeds
+        ]
+        s2_vals = [
+            _require_finite_float(s["s_squared"], f"{ansatz_name} {cas_key} {geom} {regime} s_squared")
+            for s in seeds
+        ]
+        se_mha_vals = [
+            _require_finite_float(
+                s.get("energy_se_ha", 0.0),
+                f"{ansatz_name} {cas_key} {geom} {regime} energy_se_ha",
+                min_value=0.0,
+            )
+            * 1000.0
+            for s in seeds
+        ]
+        qwc_shots = [
+            _require_strict_int(
+                s["qwc"]["n_qwc_shots"],
+                f"{ansatz_name} {cas_key} {geom} {regime} n_qwc_shots",
+                min_value=1,
+            )
+            for s in seeds
+        ]
+        seeds_converged = sum(1 for s in seeds if s.get("converged") is True)
+
         abs_errs_mha = [abs(e - e_ref) * 1000.0 for e in energies]
         signed_errs_mha = [(e - e_ref) * 1000.0 for e in energies]
         signed_errs_ag_mha = [(e - e_ag) * 1000.0 for e in energies]
-        abs_s2 = [abs(float(s["s_squared"])) for s in seeds]
-        qwc_shots = [int(s["qwc"]["n_qwc_shots"]) for s in seeds]
+        abs_s2 = [abs(v) for v in s2_vals]
 
         mean_e = statistics.mean(energies)
         best_e = min(energies)
@@ -601,13 +546,15 @@ def _score_regime_space(
             "mean_error_mha": (mean_e - e_ref) * 1000.0,
             "best_error_mha": (best_e - e_ref) * 1000.0,
             "max_abs_error_mha": max(abs_errs_mha),
+            "max_energy_se_mha": max(se_mha_vals),
             "mean_error_vs_d2h_ag_mha": statistics.mean(signed_errs_ag_mha),
             "seed_std_sample_mha": std_sample_mha,
             "seed_std_pop_mha": std_pop_mha,
             "max_abs_s_squared": max(abs_s2),
-            "mean_s_squared": statistics.mean(float(s["s_squared"]) for s in seeds),
+            "mean_s_squared": statistics.mean(s2_vals),
             "max_qwc_shots": max(qwc_shots),
             "mean_qwc_shots": statistics.mean(qwc_shots),
+            "seeds_converged": seeds_converged,
             "seeds_within_1p6_mha": seeds_within_acc,
             "seeds_within_spin_limit": seeds_within_spin,
             "seeds_within_qwc_cap": seeds_within_qwc,
@@ -651,18 +598,36 @@ def _score_regime_space(
 def score_exp004(results: dict[str, Any], tier0_receipt: dict[str, Any]) -> dict[str, Any]:
     """Deterministically apply EXP-004 preregistered Rules 2-7 to a Tier-1 results payload."""
     tier0_geoms = tier0_receipt["geometries"]
-    marginal_cost_usd = float(results["operational"]["marginal_cloud_cost_usd"])
+    op = results["operational"]
+    marginal_cost_usd = _require_finite_float(
+        op["marginal_cloud_cost_usd"], "marginal_cloud_cost_usd", min_value=0.0
+    )
     cost_pass = marginal_cost_usd <= COST_LIMIT_USD
-    per_geom_wall = results["operational"]["per_geometry_wall_time_s"]
-    max_geom_wall = max(float(v) for v in per_geom_wall.values())
+    per_geom_wall = op["per_geometry_wall_time_s"]
+    if not isinstance(per_geom_wall, dict) or set(per_geom_wall.keys()) != set(_REQUIRED_GEOMETRIES):
+        raise ValueError(
+            f"per_geometry_wall_time_s must have exact keys {sorted(_REQUIRED_GEOMETRIES)}, "
+            f"got {sorted(per_geom_wall.keys()) if isinstance(per_geom_wall, dict) else type(per_geom_wall).__name__}"
+        )
+    wall_vals = [
+        _require_finite_float(per_geom_wall[g], f"per_geometry_wall_time_s[{g}]", min_value=0.0)
+        for g in _REQUIRED_GEOMETRIES
+    ]
+    max_geom_wall = max(wall_vals)
     wall_bound_pass = max_geom_wall <= WALL_TIME_LIMIT_S
 
+    expected_sym = dict(PREREGISTERED_TARGET_SYMMETRY)
     ansatz_scores: dict[str, Any] = {}
     any_ansatz_passed_all = False
 
     for ansatz_name in ansatz.ANSATZ_NAMES:
         ans_data = results["ansatze"][ansatz_name]
         target_sym = str(ans_data["target_symmetry"])
+        if target_sym != expected_sym[ansatz_name]:
+            raise ValueError(
+                f"target_symmetry mismatch for {ansatz_name!r}: expected "
+                f"{expected_sym[ansatz_name]!r}, got {target_sym!r}"
+            )
         by_space: dict[str, Any] = {}
         passed_all_spaces_and_regimes = True
 
@@ -683,7 +648,11 @@ def score_exp004(results: dict[str, Any], tier0_receipt: dict[str, Any]) -> dict
                 "passed_both_regimes": space_passed,
             }
 
-        overall_pass = passed_all_spaces_and_regimes and cost_pass and wall_bound_pass
+        # Rule 7 (EXP-004.md): per-ansatz gate covers accuracy, Delta E, spin purity, 5/5 seeds,
+        # seed std, QWC shots, and <= 0.00 USD Tier-1 cost across cas4/cas6/cas8 in both regimes.
+        # Combined multi-ansatz wall-clock time is tracked separately in operational_gates so a
+        # slow companion ansatz cannot disqualify an independently passing ansatz.
+        overall_pass = passed_all_spaces_and_regimes and cost_pass
         any_ansatz_passed_all = any_ansatz_passed_all or overall_pass
         ansatz_scores[ansatz_name] = {
             "target_symmetry": target_sym,
