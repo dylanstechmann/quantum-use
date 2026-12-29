@@ -1,16 +1,16 @@
 # Development roadmap — quantum-use
 
-Last updated: `2026-12-28` (AI-assisted draft; owner review pending).
+Last updated: `2026-12-29` (AI-assisted draft; owner review pending).
 
 `quantum-use` is a personal hobby and learning evidence ledger for quantum-computing experiments across the owner's projects. Its job is to test specific, preregistered hypotheses against strong classical baselines, keep negative and inconclusive results intact, and stop or defer lines of work when simpler classical methods already solve the problem.
 
 ## Current baseline
 
-- **Executed experiments (both agent-run, `Human review: not reviewed`, verdict `worked-no-advantage`):**
+- **Executed experiments (all agent-run, `Human review: not reviewed`, verdict `worked-no-advantage`):**
   - [`EXP-001`](experiments/EXP-001.md): 16-qubit (4x4) Penalty-QUBO QAOA vs. `SciPy HiGHS` MILP (`Project decision: defer`).
   - [`EXP-002`](experiments/EXP-002.md): Constraint-preserving `swap` and `xy` QAOA mixers on `n = 4..8` vs. tuned `OR-Tools CP-SAT`, `HiGHS`, and restarted local search (`Project decision: continue research` under the preregistered rule, with caveats: failed stricter candidate counting at `n = 4..7`, barely under `0.50` at `n = 8`, and its simple two-qubit gate-error tolerance `1.2e-4` at `n = 8` is tighter than the `7.9e-4` Helios average cited in `EXP-002` but close to a reported `8.4e-5` trapped-ion estimate).
-- **Preregistered next experiment (`planned`, not yet executed):**
-  - [`EXP-003`](experiments/EXP-003.md): Noisy full-qubit circuit simulation (`n = 3, 4`) and zero-tuning extrapolated-angle scaling (`n = 9, 10`) under stricter accounting and a stronger classical tabu-search heuristic.
+  - [`EXP-003`](experiments/EXP-003.md): The `swap` circuit with gate noise at `n = 3, 4` and with angles extrapolated to `n = 9, 10`, vs. tabu search (`Project decision: defer`). Tabu search needed fewer candidates in the median than every configuration, even without noise. The best one stayed below `0.50` against plain local search at `n = 9` (`0.43`) but not at `n = 10` (`0.63`).
+- **Preregistered next experiment:** none. Phase 3 is next and starts with a classical baseline.
 - **Ledger and integrity tooling (Python 3.10+ stdlib-only):**
   - `tools/validate_experiments.py` — structural and cross-file ledger validator.
   - `tools/check_scope_drift.py` — pinned anti-narrowing and handoff integrity checker against `scope-baseline.json`.
@@ -42,12 +42,15 @@ Every candidate moves strictly from cheaper to more expensive tiers and stops as
 
 - **Goal:** Establish a human-reviewed baseline on `main` for the existing ledger, `EXP-001`, `EXP-002`, and handoff integrity tooling.
 - **Steps:**
-  1. Owner reviews the open stacked PRs for `EXP-001`, `EXP-002`, and this planning wave, inspecting the frozen receipts and `EXP-002` caveats.
+  1. Owner reviews the open stacked PRs for `EXP-001`, `EXP-002`, the planning wave, and `EXP-003`, inspecting the frozen receipts, the `EXP-002` caveats, and the `EXP-003` pre-execution notes.
   2. Merge with commit history preserved (no history-dropping squash) so `check_scope_drift.py` ancestry verification stays intact.
   3. Only after human review, update `Human review` fields with reviewer name, scope, and revision, and refresh `scope-baseline.json`.
 - **Exit gate:** `main` passes CI across all matrix jobs and has explicit human review recorded where reviewed.
 
-### Phase 2 — Execute `EXP-003` (robotics assignment: noisy circuits and `n = 9, 10` extrapolated scaling)
+### Phase 2 — `EXP-003` (robotics assignment: noisy circuits and `n = 9, 10` extrapolated scaling) — executed, track deferred
+
+- **Outcome:** The first two kill conditions below were met, so the synthetic robotics-assignment track is deferred. The noisy-ratio condition also failed, but it could not have passed: with six assignments at `n = 3`, even a perfect sampler misses `0.50`. Raw feasibility at `p_2q = 1e-4` passed. No GPU or QPU run is justified.
+- **Lesson for later phases:** Check that every threshold can be met at every size before preregistering it, and include the strongest cheap classical method from the start.
 
 - **Goal:** Resolve the `continue research` trigger recorded in [`EXP-002`](experiments/EXP-002.md) on local CPU (`0.00 USD`) before considering any GPU or QPU spend.
 - **Scope (preregistered in [`experiments/EXP-003.md`](experiments/EXP-003.md)):**

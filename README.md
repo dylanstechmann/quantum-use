@@ -54,7 +54,9 @@ It does not execute experiment code, contact providers, or establish scientific 
 
 ### Verifying the recorded runs
 
-[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. Neither demonstrated a practical advantage. In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research is not a recommendation to adopt the method. [EXP-003](experiments/EXP-003.md) is preregistered (`planned`) to test full-qubit gate noise (`n = 3, 4`) and zero-tuning extrapolated angles (`n = 9, 10`) under stricter candidate counting and tabu search before any GPU or QPU spend.
+[EXP-001](experiments/EXP-001.md) tested penalty QAOA on four-robot assignments. [EXP-002](experiments/EXP-002.md) tested constraint-preserving mixers on up to eight robots. [EXP-003](experiments/EXP-003.md) tested the best of those circuits with gate noise on three and four robots, and with angles extrapolated to nine and ten. None of them showed a practical advantage.
+
+In EXP-002, three configurations cleared the original sampling and feasibility thresholds, but none cleared the stricter counting rule at every size. The decision to continue research was not a recommendation to adopt the method. EXP-003 followed it up against a stronger classical method, tabu search. At nine and ten robots, tabu search needed fewer candidates in the median than every QAOA configuration, even without noise, so this line of work is deferred.
 
 To export a deterministic, fail-closed JSON summary of the validated ledger without running experiment code:
 
@@ -62,14 +64,17 @@ To export a deterministic, fail-closed JSON summary of the validated ledger with
 python3 tools/export_ledger_summary.py --root .
 ```
 
-To check the saved evidence without retuning, overwriting receipts or contacting a provider, use a Python 3.12 virtual environment with the [EXP-002 requirements](experiments/EXP-002/requirements.txt) installed. They also cover EXP-001.
+To check the saved evidence without retuning, overwriting receipts or contacting a provider, use a Python 3.12 virtual environment with the [EXP-002 requirements](experiments/EXP-002/requirements.txt) installed. They also cover EXP-001 and EXP-003.
 
 ```sh
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-001/test_exp001.py -v
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-002/test_exp002.py -v
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python experiments/EXP-003/test_exp003.py -v
 ```
 
 The EXP-002 suite checks the tuning choices against the recorded scores, reconstructs every selected circuit from its saved angles, and repeats the no-repeat search for every instance. This can take several minutes. For per-instance angles, tied minimum energies go to the first start with that recorded energy. Transferred angles always use the first sampling seed. Only the selected angles were saved, so the checks do not reconstruct discarded optimizer starts or independently reproduce historical timings. They do not constitute human review.
+
+The EXP-003 suite compares its two noise engines with explicit matrices and with each other. It also rebuilds the report's tables and main numbers from the receipts, and replays a sample of the circuits, noise runs, and searches. Set `EXP003_FULL_REPLAY=1` to replay all of them, which takes hours. Solver timings are not reproduced.
 
 ### Scope drift check
 
@@ -79,7 +84,7 @@ The EXP-002 suite checks the tuning choices against the recorded scores, reconst
 python3 tools/check_scope_drift.py --root .
 ```
 
-Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, preregistered text, thresholds, or human-review claims, shortened limitations, removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Every other added or edited file that Git does not ignore is listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases that read like suppression instructions. A `planned` report may record its first executed verdict as a review item, but its hypothesis and thresholds stay pinned. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
+Failures (exit status 1) flag removed baseline files, changed frozen evidence hashes, changed verdicts, decisions, preregistered text, thresholds, or human-review claims, a `Limitations` or `What would change the decision` field cut below half its recorded length (rounded down), removed candidates or tests, new test skip markers, removed validator diagnostic rules, disabled or altered CI steps, write permissions, lowered runner limits, a modified checker, or a rewritten history. Every other added or edited file that Git does not ignore is listed for review (exit status 0; `--strict` also fails on review items), including newly added phrases that read like suppression instructions. A `planned` report may record its first executed verdict as a review item, but its hypothesis and thresholds stay pinned. Its unit tests run with `python3 -m unittest discover -s tests`, and the validation workflow runs it on `ubuntu-latest` with Python 3.12.
 
 Before handing the repository to another agent or model, start from a clean, committed checkpoint and record its full commit SHA (`git rev-parse HEAD`) somewhere outside the repository. Afterwards, run the checker from that commit rather than from the working copy:
 
