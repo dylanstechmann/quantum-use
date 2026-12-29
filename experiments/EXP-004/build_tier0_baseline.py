@@ -89,9 +89,18 @@ def write_new_bytes(path: Path, data: bytes) -> str:
     """Create a brand-new regular file without following symlinks or overwriting."""
     if path.is_symlink():
         raise OSError(f"Refusing to write to symbolic link: {path}")
-    with path.open("xb") as output:
-        output.write(data)
-    return sha256_bytes(data)
+    digest = sha256_bytes(data)
+    output = path.open("xb")
+    try:
+        with output:
+            output.write(data)
+    except BaseException:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+    return digest
 
 
 def write_new_canonical_json(path: Path, payload: dict[str, Any]) -> str:
@@ -141,10 +150,11 @@ def validate_output_targets(hamiltonians_dir: Path, receipt_path: Path) -> None:
     elif not hamiltonians_dir.parent.is_dir():
         raise ValueError(f"Hamiltonians parent directory does not exist: {hamiltonians_dir.parent}")
 
+    resolved_receipt = receipt_path.resolve()
     resolved_receipt_parent = receipt_path.parent.resolve()
     resolved_hams = hamiltonians_dir.resolve()
-    if receipt_path.resolve() == resolved_hams:
-        raise ValueError("Receipt path and hamiltonians directory must be distinct")
+    if resolved_receipt == resolved_hams or resolved_hams in resolved_receipt.parents:
+        raise ValueError("Receipt path must be distinct from and outside hamiltonians directory")
     try:
         os.path.relpath(resolved_hams, resolved_receipt_parent)
     except ValueError as error:

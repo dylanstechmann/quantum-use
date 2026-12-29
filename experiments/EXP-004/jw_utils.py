@@ -353,13 +353,21 @@ def build_fock_sector_matrix(
 ) -> tuple[csr_matrix, np.ndarray]:
     """Assemble the real sparse matrix of a blocked-order JW operator in the (n_alpha, n_beta) sector.
 
-    Returns ``(matrix, basis)`` where ``matrix`` is a float64 ``csr_matrix`` and ``basis`` is the
-    sorted int64 array of occupied-qubit bitstrings. Raises ``RuntimeError`` if projected matrix
-    elements have imaginary residue exceeding ``1e-10`` or non-finite values.
+    Expects a mapping containing ``n_spatial_orbitals`` and ``terms`` (``{pauli_str: coeff}``),
+    and validates optional metadata (``schema_version == 1``, ``encoding == 'jordan-wigner'``,
+    ``spin_orbital_ordering == 'blocked_alpha_then_beta'``, ``n_qubits == 2 * n_orb``).
+    Returns ``(matrix, basis)`` where ``matrix`` is the projected float64 ``csr_matrix`` ``P O P``
+    and ``basis`` is the sorted int64 array of occupied-qubit bitstrings. Off-sector transitions
+    are truncated, so the matrix is exact for particle-number- and S_z-conserving operators (such
+    as ``H`` and ``S^2``) but must not be squared to compute full-Hilbert variances of individual
+    Pauli terms or QWC groups. Raises ``RuntimeError`` if projected matrix elements have imaginary
+    residue exceeding ``1e-10`` or non-finite values.
     """
     if not isinstance(jw_hamiltonian, dict):
         raise TypeError(f"Expected JW operator mapping, got {type(jw_hamiltonian).__name__}")
-    if "schema_version" in jw_hamiltonian and jw_hamiltonian["schema_version"] != 1:
+    if "schema_version" in jw_hamiltonian and (
+        type(jw_hamiltonian["schema_version"]) is not int or jw_hamiltonian["schema_version"] != 1
+    ):
         raise ValueError(f"Unsupported JW schema_version: {jw_hamiltonian['schema_version']!r}")
     if "encoding" in jw_hamiltonian and jw_hamiltonian["encoding"] != "jordan-wigner":
         raise ValueError(f"Unsupported JW encoding: {jw_hamiltonian['encoding']!r}")
