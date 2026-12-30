@@ -74,7 +74,7 @@ jobs:
         run: python experiments/EXP-003/test_exp003.py -v
 
   validate-exp004-tier0:
-    name: Validate EXP-004 Tier-0 (ubuntu-latest, Python 3.12)
+    name: Validate EXP-004 Tier-0 and Tier-1 (ubuntu-latest, Python 3.12)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
