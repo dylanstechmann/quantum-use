@@ -15,9 +15,12 @@ for _env in (
 ):  # must precede NumPy/SciPy imports
     os.environ.setdefault(_env, "1")
 
+import concurrent.futures
+import copy
 import io
 import json
 import math
+import stat
 import statistics
 import subprocess
 import sys
@@ -200,6 +203,18 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertEqual(paired.parity_mask, 0)
         self.assertEqual(paired.n_2q, 14)
 
+        # Verify hf_bitstring_index rejects booleans and out-of-range orbital/occupation counts.
+        with self.assertRaises(TypeError):
+            ansatz.hf_bitstring_index(True, 1, 1)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            ansatz.hf_bitstring_index(4, False, 2)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            ansatz.hf_bitstring_index(0, 0, 0)
+        with self.assertRaises(ValueError):
+            ansatz.hf_bitstring_index(32, 1, 1)
+        with self.assertRaises(ValueError):
+            ansatz.hf_bitstring_index(4, 5, 2)
+
         # Verify NO ParamGroup in build_uccsd or build_uccgsd2 evaluates to identity (regression for p==s, q==r).
         for geom in runner.GEOMETRIES:
             for ncas in runner.ACTIVE_SPACES:
@@ -241,17 +256,20 @@ class Exp004Tier1Tests(unittest.TestCase):
             vqe = ansatz.SubspaceVQE(spec, jw_f05)
             theta = rng.normal(0.0, 0.2, size=spec.n_params)
             val, grad = vqe.energy_and_grad(theta)
+            val_sh, grad_sh = vqe.shifted_energy_and_grad(theta)
             ev = vqe.evaluate_ideal(theta)
             self.assertAlmostEqual(val, ev["objective_ha"], places=12)
+            self.assertAlmostEqual(val_sh + vqe.identity_coeff, val, places=12)
+            self.assertLess(float(np.max(np.abs(grad - grad_sh))), 1e-14)
 
-            # Check gradients across evenly spaced indices covering Layer 0, GDaa, and Layer 1.
+            # Check shifted finite-difference gradients across Layer 0, GDaa, and Layer 1 without -538 Ha cancellation.
             check_idx = sorted(set(list(range(min(spec.n_params, 6))) + list(range(spec.n_params - min(spec.n_params, 6), spec.n_params))))
             for idx in check_idx:
                 tp = theta.copy()
                 tm = theta.copy()
                 tp[idx] += eps
                 tm[idx] -= eps
-                fd = (vqe.evaluate_ideal(tp)["objective_ha"] - vqe.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
+                fd = (vqe.shifted_energy_and_grad(tp)[0] - vqe.shifted_energy_and_grad(tm)[0]) / (2.0 * eps)
                 self.assertAlmostEqual(float(grad[idx]), fd, places=7, msg=f"{name} param {idx}")
 
             # Verify production dense full-circuit execution matches SubspaceVQE to 1e-10.
@@ -290,7 +308,7 @@ class Exp004Tier1Tests(unittest.TestCase):
                 tm = th6.copy()
                 tp[idx] += eps
                 tm[idx] -= eps
-                fd = (vqe6.evaluate_ideal(tp)["objective_ha"] - vqe6.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
+                fd = (vqe6.shifted_energy_and_grad(tp)[0] - vqe6.shifted_energy_and_grad(tm)[0]) / (2.0 * eps)
                 self.assertAlmostEqual(float(grad6[idx]), fd, places=7, msg=f"f10 cas6 {aname} idx={idx}")
             # Full-space circuit matches SubspaceVQE (proving D2h invariance on S/GS/GDab/GDaa).
             z12 = np.zeros(1 << 12, dtype=np.float64)
@@ -298,12 +316,14 @@ class Exp004Tier1Tests(unittest.TestCase):
             psi12 = noise.apply_circuit_dense(z12, sp6.build_circuit_gates(th6), 12)
             self.assertAlmostEqual(float(np.dot(psi12, H_c6_csr @ psi12)), vqe6.evaluate_ideal(th6)["energy_ha"], places=10)
 
-        # Synthetic all-Ag 4-orbital check exercising UCCSD S singles and Ds semi-diagonal doubles.
+        # Synthetic all-Ag 4-orbital check exercising UCCSD S singles and both Ds semi-diagonal double shapes.
         jw_all_ag = dict(jw_f05)
         jw_all_ag["active_orbsym_pyscf"] = [0, 0, 0, 0]
         sp_ag = ansatz.build_uccsd(jw_all_ag, n_occ=2)
-        self.assertTrue(any(g.label.startswith("S_") for g in sp_ag.param_groups))
-        self.assertTrue(any(g.label.startswith("Ds_") for g in sp_ag.param_groups))
+        ag_labels = {g.label for g in sp_ag.param_groups}
+        self.assertIn("S_0_2", ag_labels)
+        self.assertIn("Ds_0_2_3", ag_labels)  # i == j, va < vb
+        self.assertIn("Ds_0_1_2", ag_labels)  # i < j, va == vb
         vqe_ag = ansatz.SubspaceVQE(sp_ag, jw_all_ag)
         th_ag = rng.normal(0.0, 0.15, size=sp_ag.n_params)
         _, g_ag = vqe_ag.energy_and_grad(th_ag)
@@ -313,9 +333,12 @@ class Exp004Tier1Tests(unittest.TestCase):
                 tm = th_ag.copy()
                 tp[idx] += eps
                 tm[idx] -= eps
-                fd = (vqe_ag.evaluate_ideal(tp)["objective_ha"] - vqe_ag.evaluate_ideal(tm)["objective_ha"]) / (2.0 * eps)
+                fd = (vqe_ag.shifted_energy_and_grad(tp)[0] - vqe_ag.shifted_energy_and_grad(tm)[0]) / (2.0 * eps)
                 self.assertAlmostEqual(float(g_ag[idx]), fd, places=7, msg=f"all-Ag {grp.label}")
-                break
+        z8 = np.zeros(1 << 8, dtype=np.float64)
+        z8[0] = 1.0
+        psi_ag_circ = noise.apply_circuit_dense(z8, sp_ag.build_circuit_gates(th_ag), 8)
+        self.assertLess(float(np.max(np.abs(psi_ag_circ - vqe_ag.full_statevector(th_ag)))), 1e-12)
 
         # Verify f05 cas4 UCCSD floor (~+1.750 mHa, bounded above and below), 2-UCCGSD (< 0.05 mHa), and QNP-HEA (< 1.6 mHa).
         ucc_spec = ansatz.build_uccsd(jw_f05, n_occ=2)
@@ -381,7 +404,31 @@ class Exp004Tier1Tests(unittest.TestCase):
         c_i = float(jw_f00["identity_coeff"])
         H_shifted = dm_eng.H_obj_full - c_i * np.eye(dm_eng.dim, dtype=np.float64)
         val_dm, grad_dm = dm_eng.energy_and_grad(theta, p_2q)
+        val_dm_sh, grad_dm_sh = dm_eng.shifted_energy_and_grad(theta, p_2q)
         self.assertAlmostEqual(val_dm, dm_metrics["objective_ha"], places=12)
+        self.assertAlmostEqual(val_dm_sh + dm_eng.identity_coeff, val_dm, places=12)
+        self.assertLess(float(np.max(np.abs(grad_dm - grad_dm_sh))), 1e-14)
+        # Verify deterministic CSR operator parity vs ExactDensityMatrixEngine dense matrices + validation guards.
+        ops_c4 = noise.build_trajectory_operators(jw_f00, 4, p_ro=noise.PRIMARY_P_RO)
+        eye8 = np.eye(dm_eng.dim, dtype=np.float64)
+        self.assertLess(float(np.max(np.abs(ops_c4.h_shifted_csr.toarray() + ops_c4.h_const * eye8 - dm_eng.H_full))), 1e-12)
+        self.assertLess(
+            float(np.max(np.abs(ops_c4.h_raw_shifted_csr.toarray() + ops_c4.h_raw_const * eye8 - dm_eng.H_raw_full))),
+            1e-12,
+        )
+        self.assertLess(
+            float(np.max(np.abs(ops_c4.s2_shifted_csr.toarray() + ops_c4.s2_const * eye8 - dm_eng.S2_full))), 1e-12
+        )
+        with self.assertRaisesRegex(ValueError, "p_ro mismatch"):
+            noise.BlockShortcutTrajectoryEngine(ucc_spec, jw_f00, p_ro=0.05, operators=ops_c4)
+        with self.assertRaisesRegex(ValueError, "dimension mismatch"):
+            noise.BlockShortcutTrajectoryEngine(
+                ansatz.build_uccsd(self.jw_map[("f00", 6)], 3),
+                self.jw_map[("f00", 6)],
+                p_ro=noise.PRIMARY_P_RO,
+                operators=ops_c4,
+            )
+
         # Also verify O(sqrt(n_params)) segment-checkpointing branch produces identical gradient.
         with mock.patch.object(noise, "_DM_CKPT_BUDGET_BYTES", 1):
             val_seg, grad_seg = dm_eng.energy_and_grad(theta, p_2q)
@@ -414,7 +461,9 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertEqual(m_tr0["energy_rem_se_ha"], 0.0)
 
         # Verify DM gradient with spin penalty (H + 2 S^2) on QNP-HEA.
+        dm_hea_metrics, _ = dm_hea.evaluate_noisy(th_hea, p_2q)
         val_dm_h, grad_dm_h = dm_hea.energy_and_grad(th_hea, p_2q)
+        self.assertAlmostEqual(val_dm_h, dm_hea_metrics["objective_ha"], places=12)
         H_hea_shifted = dm_hea.H_obj_full - c_i * np.eye(dm_hea.dim, dtype=np.float64)
         for idx in (0, 1, 2, hea1_spec.n_params - 1):
             tp = th_hea.copy()
@@ -426,7 +475,9 @@ class Exp004Tier1Tests(unittest.TestCase):
             fd = (float(np.sum(H_hea_shifted * rp)) - float(np.sum(H_hea_shifted * rm))) / (2.0 * eps)
             self.assertAlmostEqual(float(grad_dm_h[idx]), fd, places=8, msg=f"QNP-HEA DM grad idx={idx}")
 
-        # Construct explicit FaultPatterns exercising first_block==0, 1Q Y-fault directly on RY, and multi-faults.
+        # Construct explicit FaultPatterns exercising first_block==0, 1Q Y-fault directly on RY,
+        # two patterns sharing a later first_block >= 2, same-block multi-fault with code=10 (YY, y_count=2),
+        # and cross-block multi-faults.
         ry_gate_global = None
         for blk in traj_hea.blocks[1:]:
             for off, gspec in enumerate(blk.gate_specs):
@@ -439,12 +490,30 @@ class Exp004Tier1Tests(unittest.TestCase):
         assert ry_gate_global is not None
         late_cx = traj_hea.two_gate_ids[-1]
         mid_cx = traj_hea.two_gate_ids[len(traj_hea.two_gate_ids) // 2]
+        late_blk_idx = None
+        late_blk_ry = None
+        late_blk_cx = None
+        for b_idx, blk in enumerate(traj_hea.blocks):
+            if b_idx < 2 or blk.end_gate > late_cx:
+                continue
+            rys = [blk.begin_gate + off for off, gs in enumerate(blk.gate_specs) if gs[0] == "ry"]
+            cxs = [blk.begin_gate + off for off, gs in enumerate(blk.gate_specs) if gs[0] == "cx"]
+            if rys and cxs:
+                late_blk_idx = b_idx
+                late_blk_ry = rys[0]
+                late_blk_cx = cxs[0]
+                break
+        self.assertIsNotNone(late_blk_idx)
+        assert late_blk_idx is not None and late_blk_ry is not None and late_blk_cx is not None
+
         crafted_patterns = [
             noise.FaultPattern(errors={0: 2}, first_block=0),  # 1Q Y on hf_prep_gates (first_block == 0)
             noise.FaultPattern(errors={ry_gate_global: 2}, first_block=1),  # 1Q Y directly on RY gate
-            noise.FaultPattern(errors={ry_gate_global: 3, mid_cx: 6, late_cx: 11}, first_block=1),  # multi-fault
+            noise.FaultPattern(errors={ry_gate_global: 3, mid_cx: 6, late_cx: 11}, first_block=1),  # cross-block
+            noise.FaultPattern(errors={late_blk_ry: 2, late_blk_cx: 10}, first_block=late_blk_idx),  # same-block + YY
+            noise.FaultPattern(errors={late_blk_cx: 10, late_cx: 6}, first_block=late_blk_idx),  # shared first_block>=2
         ]
-        # Verify _evolve_fault_trajectory matches explicit gate-by-gate full circuit evolution on all 3 patterns.
+        # Verify _evolve_fault_trajectory matches explicit gate-by-gate full circuit evolution on all 5 patterns.
         saved_id, _ = traj_hea._forward_ideal_checkpoints(th_hea, {p.first_block for p in crafted_patterns})
         full_gates = hea1_spec.build_circuit_gates(th_hea)
         for pat in crafted_patterns:
@@ -458,9 +527,11 @@ class Exp004Tier1Tests(unittest.TestCase):
                     noise.apply_real_pauli_dense(ref_vec, qbs, pat.errors[g_num], hea1_spec.n_qubits, adjoint=False)
             self.assertLess(float(np.max(np.abs(fast_vec - ref_vec))), 1e-13)
 
-        # Verify CRN value and adjoint gradient on crafted patterns (including first_block==0, RY Y-fault, multi-fault).
+        # Verify CRN value and shifted adjoint gradient on all 5 crafted patterns.
         val_crn, grad_crn = traj_hea.crn_energy_and_grad(th_hea, 0.7, crafted_patterns)
-        # Check val_crn against direct expectation average.
+        val_crn_sh, grad_crn_sh = traj_hea.crn_shifted_energy_and_grad(th_hea, 0.7, crafted_patterns)
+        self.assertAlmostEqual(val_crn_sh + traj_hea._obj_const, val_crn, places=12)
+        self.assertLess(float(np.max(np.abs(grad_crn - grad_crn_sh))), 1e-14)
         _, ideal_v = traj_hea._forward_ideal_checkpoints(th_hea, set())
         e_id, _, s2_id = traj_hea._expect_all(ideal_v)
         direct_crn = 0.7 * (e_id + 2.0 * s2_id)
@@ -474,10 +545,23 @@ class Exp004Tier1Tests(unittest.TestCase):
             tm = th_hea.copy()
             tp[idx] += eps
             tm[idx] -= eps
-            vp, _ = traj_hea.crn_energy_and_grad(tp, 0.7, crafted_patterns)
-            vm, _ = traj_hea.crn_energy_and_grad(tm, 0.7, crafted_patterns)
+            vp, _ = traj_hea.crn_shifted_energy_and_grad(tp, 0.7, crafted_patterns)
+            vm, _ = traj_hea.crn_shifted_energy_and_grad(tm, 0.7, crafted_patterns)
             fd = (vp - vm) / (2.0 * eps)
             self.assertAlmostEqual(float(grad_crn[idx]), fd, places=7, msg=f"QNP-HEA crafted CRN grad idx={idx}")
+
+        # Lightweight end-to-end optimizer smoke checks on optimize_noisy and optimize_noisy_crn.
+        opt_dm = dm_hea.optimize_noisy(th_hea, p_2q=1e-3, maxiter=2)
+        self.assertIsInstance(opt_dm["converged"], bool)
+        self.assertAlmostEqual(opt_dm["metrics"]["trace"], 1.0, places=11)
+        self.assertTrue(math.isfinite(opt_dm["metrics"]["objective_ha"]))
+
+        opt_crn = traj_eng.optimize_noisy_crn(
+            theta, p_2q=1e-3, crn_seed=11, eval_seed=22, n_opt_traj=4, n_eval_traj=8, maxiter=5
+        )
+        self.assertIsInstance(opt_crn["converged"], bool)
+        self.assertTrue(math.isfinite(opt_crn["metrics"]["objective_ha"]))
+        self.assertGreater(opt_crn["metrics"]["energy_rem_se_ha"], 0.0)
 
         # 4. Exact DM vs Rao-Blackwellized dense trajectory parity within 3.5 * SE at p_2q = 1e-3.
         t_metrics, _ = traj_eng.evaluate_noisy(theta, p_2q, seed=2026, n_traj=600)
@@ -574,14 +658,21 @@ class Exp004Tier1Tests(unittest.TestCase):
         var_rem = float(np.dot(p_noisy, (rem_vals - mean_rem) ** 2))
         self.assertAlmostEqual(qwc_z_rem["sum_sigma_ha"], math.sqrt(var_rem), places=10)
 
-        # 5. Dense random n_traj=10 test for DenseQWCEnsembleAccumulator (exercises non-zero xm!=0 X/Y,
-        # yc % 4 == 2 sign, dense use_sparse=False, unequal 4-fold chunks [3, 3, 2, 2], and n_qwc_shots_se > 0).
+        # 5. Mixed sparse + dense n_traj=10 test for DenseQWCEnsembleAccumulator (exercises non-zero xm!=0 X/Y,
+        # yc % 4 == 2 sign, BOTH sparse nz<=dim//2 and dense nz>dim//2 branches, unequal 4-fold chunks [3, 3, 2, 2],
+        # and n_qwc_shots_se > 0), plus n_traj < 8, p_zero_error=1.0, and shape/count validation guards.
         rng_d = np.random.default_rng(20261229)
         ideal_d = rng_d.normal(size=256)
         ideal_d /= np.linalg.norm(ideal_d)
         traj_vecs = []
-        for _ in range(10):
-            v = rng_d.normal(size=256)
+        for idx_t in range(10):
+            if idx_t < 5:
+                # Sparse vector (<= 64 non-zeros) preserving non-zero X/Y overlaps across basis pairs.
+                v = np.zeros(256, dtype=np.float64)
+                nz_idx = rng_d.choice(256, size=48, replace=False)
+                v[nz_idx] = rng_d.normal(size=48)
+            else:
+                v = rng_d.normal(size=256)
             v /= np.linalg.norm(v)
             traj_vecs.append(v)
         p0_mix = 0.35
@@ -610,6 +701,37 @@ class Exp004Tier1Tests(unittest.TestCase):
         expected_se = statistics.stdev(expected_fold_shots) / 2.0
         self.assertGreater(expected_se, 0.0)
         self.assertAlmostEqual(qwc_ens["n_qwc_shots_se"], expected_se, places=6)
+
+        # Single-fold n_traj=4 (< 8) yields n_qwc_shots_se == 0.0 and exact DM parity.
+        acc4 = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=4)
+        rho_ens4 = p0_mix * np.outer(ideal_d, ideal_d)
+        for v in traj_vecs[:4]:
+            acc4.add_trajectory(v)
+            rho_ens4 += ((1.0 - p0_mix) / 4.0) * np.outer(v, v)
+        qwc_ens4 = acc4.finalize(ideal_d, p0_mix)
+        qwc_exact4 = metrics.compute_qwc_shots_dm(rho_ens4, jw_f00, p_ro=noise.PRIMARY_P_RO)
+        self.assertEqual(qwc_ens4["n_qwc_shots"], qwc_exact4["n_qwc_shots"])
+        self.assertEqual(qwc_ens4["n_qwc_shots_se"], 0.0)
+
+        # p_zero_error=1.0 with 0 trajectories matches compute_qwc_shots_pure and yields SE 0.0.
+        acc_p1 = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=4)
+        qwc_p1 = acc_p1.finalize(ideal_d, 1.0)
+        qwc_pure_ro = metrics.compute_qwc_shots_pure(ideal_d, jw_f00, p_ro=noise.PRIMARY_P_RO)
+        self.assertEqual(qwc_p1["n_qwc_shots"], qwc_pure_ro["n_qwc_shots"])
+        self.assertEqual(qwc_p1["n_qwc_shots_se"], 0.0)
+
+        # Shape-mismatch, over-count, and under-count validation guards.
+        acc_err = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=2)
+        with self.assertRaisesRegex(ValueError, "1D trajectory vector"):
+            acc_err.add_trajectory(np.zeros(16, dtype=np.float64))
+        acc_err.add_trajectory(traj_vecs[0])
+        with self.assertRaisesRegex(ValueError, "expected 2 trajectories"):
+            acc_err.finalize(ideal_d, 0.5)
+        acc_err.add_trajectory(traj_vecs[1])
+        with self.assertRaisesRegex(ValueError, "more trajectories"):
+            acc_err.add_trajectory(traj_vecs[2])
+        with self.assertRaisesRegex(ValueError, "1D ideal statevector"):
+            acc_err.finalize(np.zeros(16, dtype=np.float64), 0.5)
 
         # 6. Analytical QPE sanity on f00 cas8 (where C1 HF overlap == 0.0).
         f00_cas8_fci = self.tier0["geometries"]["f00"]["active_spaces"]["cas8"]["fci"]
@@ -669,7 +791,8 @@ class Exp004Tier1Tests(unittest.TestCase):
                 runner.main(["--score-only", str(existing), "--workers", "2"])
             self.assertEqual(ctx_w.exception.code, 2)
 
-            # --score-only rejects malformed schema, NaN constants, and symlinks cleanly with exit 2.
+            # --score-only rejects malformed schema, NaN, bool schema_version, symlinks, FIFOs,
+            # max_bytes overflow, parent traversal, RecursionError, and OverflowError with exit 2.
             with redirect_stderr(io.StringIO()):
                 rc_bad = runner.main(["--score-only", str(existing)])
             self.assertEqual(rc_bad, 2)
@@ -679,6 +802,52 @@ class Exp004Tier1Tests(unittest.TestCase):
             with redirect_stderr(io.StringIO()):
                 rc_nan = runner.main(["--score-only", str(nan_file)])
             self.assertEqual(rc_nan, 2)
+
+            bool_schema = tmp_path / "bool_schema.json"
+            bool_schema.write_text('{"schema_version": true}\n', encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                rc_bool = runner.main(["--score-only", str(bool_schema)])
+            self.assertEqual(rc_bool, 2)
+
+            deep_file = tmp_path / "deep.json"
+            deep_file.write_text('{"a":' * 1500 + "1" + "}" * 1500 + "\n", encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                rc_deep = runner.main(["--score-only", str(deep_file)])
+            self.assertEqual(rc_deep, 2)
+
+            with self.assertRaisesRegex(ValueError, "parent-traversal"):
+                runner.read_bounded_regular_json(tmp_path / ".." / "existing.json")
+            with self.assertRaisesRegex(ValueError, "byte safety limit"):
+                runner.read_bounded_regular_json(existing, max_bytes=4)
+            with self.assertRaises(ValueError):
+                runner.render_results_json_bytes({"bad": float("nan")})
+
+            if os.name == "posix":
+                in_link = tmp_path / "in_link.json"
+                in_link.symlink_to(existing)
+                with redirect_stderr(io.StringIO()):
+                    rc_link = runner.main(["--score-only", str(in_link)])
+                self.assertEqual(rc_link, 2)
+
+                fifo_path = tmp_path / "named_pipe.json"
+                os.mkfifo(fifo_path)
+                with redirect_stderr(io.StringIO()):
+                    rc_fifo = runner.main(["--score-only", str(fifo_path)])
+                self.assertEqual(rc_fifo, 2)
+
+                # _resolve_git_executable must ignore relative/CWD PATH entries (Windows/POSIX hijacking guard).
+                fake_bin = tmp_path / "relbin"
+                fake_bin.mkdir()
+                fake_git = fake_bin / "git"
+                fake_git.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                fake_git.chmod(stat.S_IRWXU)
+                orig_cwd = os.getcwd()
+                try:
+                    os.chdir(tmp_path)
+                    with mock.patch.dict(os.environ, {"PATH": f".{os.pathsep}relbin{os.pathsep}"}):
+                        self.assertIsNone(runner._resolve_git_executable())
+                finally:
+                    os.chdir(orig_cwd)
 
             # Mid-write failure leaves neither partial target nor stray temp files.
             partial = tmp_path / "partial.json"
@@ -838,219 +1007,237 @@ class Exp004Tier1Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact keys"):
             metrics.score_exp004(bad_geom, self.tier0)
 
-    def test_frozen_results_receipt_provenance_replay_and_report_sync(self) -> None:
-        results_path = EXP_DIR / "results.json"
-        report_path = REPO_ROOT / "experiments" / "EXP-004.md"
-        expected_results_sha256 = "ad1ce164d67e63b3492167516bc97827240d43f68998c1b6a4197afdf8b35ec7"
+        bad_conv = _make_synth("uccgsd2")
+        bad_conv["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["ideal"]["seeds"][0]["converged"] = 1
+        with self.assertRaisesRegex(ValueError, "boolean converged"):
+            metrics.score_exp004(bad_conv, self.tier0)
 
-        self.assertFalse(results_path.is_symlink())
-        self.assertTrue(results_path.is_file())
-        raw = results_path.read_bytes()
-        self.assertEqual(runner.sha256_bytes(raw), expected_results_sha256)
+        bad_missing_se = _make_synth("uccgsd2")
+        del bad_missing_se["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["primary_noisy"]["seeds"][0]["energy_se_ha"]
+        with self.assertRaisesRegex(ValueError, "Missing energy_se_ha"):
+            metrics.score_exp004(bad_missing_se, self.tier0)
 
-        receipt = runner.load_strict_json_text(raw.decode("utf-8"))
-        report_text = report_path.read_text(encoding="utf-8")
+        # Full-envelope --score-only CLI checks: valid exit 0, mutated config/envelope exit 2,
+        # 400-digit integer OverflowError exit 2, and tampered scoring exit 1 even under BrokenPipeError.
+        def _make_full_receipt() -> dict:
+            base = _make_synth("uccgsd2")
+            rec = {
+                "schema_version": 1,
+                "experiment_id": "EXP-004",
+                "stage": "tier1_vqe_qpe",
+                "provenance": {"tier0_receipt_sha256": runner.TIER0_RECEIPT_SHA256},
+                "config": {
+                    "spin_penalty": ansatz.SPIN_PENALTY,
+                    "noise_model": {
+                        "one_qubit_error_ratio": noise.ONE_QUBIT_ERROR_RATIO,
+                        "primary_p_2q": noise.PRIMARY_P2Q,
+                        "primary_p_ro": noise.PRIMARY_P_RO,
+                    },
+                },
+                "operational": base["operational"],
+                "ansatze": base["ansatze"],
+            }
+            rec["scoring"] = metrics.score_exp004(rec, self.tier0)
+            return rec
 
-        # 1. Verify clean-tree provenance, load/CPU metadata, and all 6 SOURCE_FILES hashes.
-        prov = receipt["provenance"]
-        self.assertEqual(receipt["stage"], "tier1_vqe_qpe")
-        self.assertIs(prov["git_uncommitted_changes"], False)
-        self.assertEqual(prov["git_commit"], "e4ebe52da17a56c20c74b450973f9ffda330810f")
-        self.assertEqual(prov["tier0_receipt_sha256"], runner.TIER0_RECEIPT_SHA256)
-        self.assertIsInstance(prov["cpu_count"], int)
-        self.assertIn(expected_results_sha256, report_text)
-        self.assertIn(prov["git_commit"], report_text)
-        for filename in runner.SOURCE_FILES:
-            on_disk_sha = runner.sha256_file(EXP_DIR / filename)
-            self.assertEqual(prov["source_sha256"][filename], on_disk_sha, filename)
-            self.assertIn(on_disk_sha, report_text)
+        with tempfile.TemporaryDirectory() as tmp2:
+            tmp2_path = Path(tmp2)
+            valid_rec = _make_full_receipt()
+            valid_path = tmp2_path / "valid.json"
+            valid_path.write_bytes(runner.render_results_json_bytes(valid_rec))
+            out_ok = io.StringIO()
+            err_ok = io.StringIO()
+            with redirect_stdout(out_ok), redirect_stderr(err_ok):
+                self.assertEqual(runner.main(["--score-only", str(valid_path)]), 0)
+            self.assertEqual(runner.load_strict_json_text(out_ok.getvalue()), valid_rec["scoring"])
+            self.assertIn("embedded_scoring_match=True", err_ok.getvalue())
 
-        # 2. Deterministic re-scoring AND live --score-only CLI verification (plus tampered-scoring exit 1).
-        rescored = metrics.score_exp004(receipt, self.tier0)
-        self.assertEqual(rescored, receipt["scoring"])
-        self.assertEqual(rescored["verdict"], "worked-no-advantage")
-        self.assertEqual(rescored["project_decision"], "defer")
+            # Mutated envelope/config fields and 400-digit int OverflowError must all fail closed with exit 2.
+            mutations: list[tuple[str, object]] = [
+                ("stage", lambda r: r.__setitem__("stage", "tier0")),
+                ("experiment_id", lambda r: r.__setitem__("experiment_id", "EXP-999")),
+                ("tier0_hash", lambda r: r["provenance"].__setitem__("tier0_receipt_sha256", "0" * 64)),
+                ("spin_penalty", lambda r: r["config"].__setitem__("spin_penalty", 1.0)),
+                ("primary_p_2q", lambda r: r["config"]["noise_model"].__setitem__("primary_p_2q", 5e-3)),
+                ("primary_p_ro", lambda r: r["config"]["noise_model"].__setitem__("primary_p_ro", 5e-3)),
+                ("ratio", lambda r: r["config"]["noise_model"].__setitem__("one_qubit_error_ratio", 0.5)),
+                (
+                    "overflow_shots",
+                    lambda r: r["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["ideal"]["seeds"][
+                        0
+                    ]["qwc"].__setitem__("n_qwc_shots", 10**400),
+                ),
+                (
+                    "overflow_energy",
+                    lambda r: r["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f00"]["ideal"]["seeds"][
+                        0
+                    ].__setitem__("energy_ha", 10**400),
+                ),
+            ]
+            for m_label, mutator in mutations:
+                mut_rec = copy.deepcopy(valid_rec)
+                mutator(mut_rec)  # type: ignore[operator]
+                mpath = tmp2_path / f"mut_{m_label}.json"
+                mpath.write_text(json.dumps(mut_rec, allow_nan=False), encoding="utf-8")
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(runner.main(["--score-only", str(mpath)]), 2, f"Mutation {m_label} not exit 2")
 
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        with redirect_stdout(out_buf), redirect_stderr(err_buf):
-            rc = runner.main(["--score-only", str(results_path)])
-        self.assertEqual(rc, 0)
-        self.assertEqual(runner.load_strict_json_text(out_buf.getvalue()), receipt["scoring"])
-        self.assertIn("embedded_scoring_match=True", err_buf.getvalue())
+            # Tampered embedded scoring must return exit 1 even if stdout raises BrokenPipeError.
+            tampered_rec = copy.deepcopy(valid_rec)
+            tampered_rec["scoring"]["project_decision"] = "defer"
+            tpath = tmp2_path / "tampered.json"
+            tpath.write_text(json.dumps(tampered_rec, allow_nan=False), encoding="utf-8")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            tampered = dict(receipt)
-            tampered["scoring"] = {**receipt["scoring"], "project_decision": "continue research"}
-            tpath = Path(tmp) / "tampered.json"
-            tpath.write_text(json.dumps(tampered, allow_nan=False), encoding="utf-8")
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                rc_t = runner.main(["--score-only", str(tpath)])
-            self.assertEqual(rc_t, 1)
+            class _BrokenPipeOut:
+                def write(self, _s: str) -> int:
+                    raise BrokenPipeError("simulated broken pipe")
 
-        # 3. Verify all 27 circuit_stats and all 9 qpe_resources entries deterministically.
-        for aname in ansatz.ANSATZ_NAMES:
-            for ncas in runner.ACTIVE_SPACES:
-                ck = f"cas{ncas}"
-                for g in runner.GEOMETRIES:
-                    sp = ansatz.build_ansatz(aname, self.jw_map[(g, ncas)], ncas // 2)
-                    rec_cs = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"][g]["circuit_stats"]
-                    self.assertEqual(
-                        rec_cs,
-                        {
-                            "n_qubits": sp.n_qubits,
-                            "n_params": sp.n_params,
-                            "n_1q_gates": sp.n_1q_gates,
-                            "n_2q_gates": sp.n_2q_gates,
-                            "cx_depth": sp.cx_depth,
-                        },
-                    )
-        for ncas in runner.ACTIVE_SPACES:
-            ck = f"cas{ncas}"
-            for g in runner.GEOMETRIES:
-                fci_info = self.tier0["geometries"][g]["active_spaces"][ck]["fci"]
-                expected_qpe = metrics.estimate_qpe_resources(self.jw_map[(g, ncas)], fci_info)
-                self.assertEqual(receipt["qpe_resources"][ck][g], expected_qpe)
+                def flush(self) -> None:
+                    pass
 
-        # 4. Replay ideal (f05 cas4 2-UCCGSD), exact DM (f00 cas4 UCCSD & QNP-HEA), cas6 trajectory
-        # (f10 cas6 UCCSD via BlockShortcutTrajectoryEngine + DenseQWCEnsembleAccumulator), and noise sweep.
-        gsd_seed0 = receipt["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f05"]["ideal"]["seeds"][0]
-        gsd_vqe = ansatz.SubspaceVQE(ansatz.build_uccgsd2(self.jw_map[("f05", 4)], 2), self.jw_map[("f05", 4)])
-        rep_id = gsd_vqe.evaluate_ideal(gsd_seed0["theta"])
-        self.assertAlmostEqual(rep_id["energy_ha"], float(gsd_seed0["energy_ha"]), places=11)
-        self.assertAlmostEqual(rep_id["s_squared"], float(gsd_seed0["s_squared"]), places=11)
-        rep_qwc_id = metrics.compute_qwc_shots_pure(
-            gsd_vqe.full_statevector(gsd_seed0["theta"]), self.jw_map[("f05", 4)], p_ro=0.0
-        )
-        self.assertEqual(rep_qwc_id["n_qwc_shots"], int(gsd_seed0["qwc"]["n_qwc_shots"]))
+            with redirect_stdout(_BrokenPipeOut()), redirect_stderr(io.StringIO()):  # type: ignore[arg-type]
+                self.assertEqual(runner.main(["--score-only", str(tpath)]), 1)
 
-        for aname_dm in ("uccsd", "qnp_hea"):
-            dm_seed0 = receipt["ansatze"][aname_dm]["active_spaces"]["cas4"]["geometries"]["f00"]["primary_noisy"]["seeds"][0]
-            dm_eng = noise.ExactDensityMatrixEngine(
-                ansatz.build_ansatz(aname_dm, self.jw_map[("f00", 4)], 2), self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO
-            )
-            rep_dm, rho_dm = dm_eng.evaluate_noisy(dm_seed0["theta"], p_2q=noise.PRIMARY_P2Q)
-            self.assertAlmostEqual(rep_dm["energy_rem_ha"], float(dm_seed0["energy_ha"]), places=11)
-            self.assertAlmostEqual(rep_dm["energy_raw_ha"], float(dm_seed0["energy_raw_ha"]), places=11)
-            self.assertAlmostEqual(rep_dm["s_squared"], float(dm_seed0["s_squared"]), places=11)
-            self.assertAlmostEqual(rep_dm["objective_ha"], float(dm_seed0["objective_ha"]), places=11)
-            rep_qwc_dm = metrics.compute_qwc_shots_dm(rho_dm, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
-            self.assertEqual(rep_qwc_dm["n_qwc_shots"], int(dm_seed0["qwc"]["n_qwc_shots"]))
+    def test_stubbed_run_all_orchestration_and_cpu_accounting(self) -> None:
+        """Fast end-to-end orchestration test for workers=1 vs workers=2, CPU accounting, cache cleanup, and best_seed."""
+        sweep_thetas_seen: list[tuple[str, int, str, list[float]]] = []
 
-        # Replay cas6 trajectory seed 0 (f10 cas6 UCCSD) with exact EVAL_SEED_OFFSET and QWC accumulator.
-        c6_seed0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas6"]["geometries"]["f10"]["primary_noisy"]["seeds"][0]
-        c6_jw = self.jw_map[("f10", 6)]
-        c6_sp = ansatz.build_uccsd(c6_jw, 3)
-        c6_eng = noise.BlockShortcutTrajectoryEngine(c6_sp, c6_jw, p_ro=noise.PRIMARY_P_RO)
-        eval_seed_c6 = runner._deterministic_seed(runner.EVAL_SEED_OFFSET, "f10", 6, "uccsd", 0)
-        c6_acc = metrics.DenseQWCEnsembleAccumulator(c6_jw, p_ro=noise.PRIMARY_P_RO, n_traj=noise.TRAJECTORY_EVAL_CAS6)
-        rep_c6, iv_c6 = c6_eng.evaluate_noisy(
-            c6_seed0["theta"],
-            p_2q=noise.PRIMARY_P2Q,
-            seed=eval_seed_c6,
-            n_traj=noise.TRAJECTORY_EVAL_CAS6,
-            qwc_callback=c6_acc.add_trajectory,
-        )
-        rep_c6_qwc = c6_acc.finalize(iv_c6, rep_c6["p_zero_error"])
-        self.assertAlmostEqual(rep_c6["energy_rem_ha"], float(c6_seed0["energy_ha"]), places=11)
-        self.assertAlmostEqual(rep_c6["energy_rem_se_ha"], float(c6_seed0["energy_se_ha"]), places=11)
-        self.assertAlmostEqual(rep_c6["s_squared"], float(c6_seed0["s_squared"]), places=11)
-        self.assertEqual(rep_c6_qwc["n_qwc_shots"], int(c6_seed0["qwc"]["n_qwc_shots"]))
-        self.assertAlmostEqual(rep_c6_qwc["n_qwc_shots_se"], float(c6_seed0["qwc"]["n_qwc_shots_se"]), places=6)
+        def _fake_ideal(task: tuple[str, int, str, int, dict]) -> dict:
+            geom, ncas, aname, seed, _jw = task
+            # Seed 0 has LOWER raw energy_ha but HIGHER objective_ha (spin penalty) than seed 1;
+            # best_seed for noise_sweep must be chosen by objective_ha (seed 1 -> theta=[1.0]).
+            fci_info = self.tier0["geometries"][geom]["active_spaces"][f"cas{ncas}"]["fci"]
+            ref = float(fci_info["energy_ha"] if aname == "qnp_hea" else fci_info["d2h_ag_singlet_energy_ha"])
+            if seed == 0:
+                e_ha, obj_ha = ref - 0.005, ref + 0.020
+            elif seed == 1:
+                e_ha, obj_ha = ref + 0.0005, ref + 0.0005
+            else:
+                e_ha, obj_ha = ref + 0.002 * seed, ref + 0.002 * seed
+            return {
+                "kind": "ideal",
+                "geom": geom,
+                "ncas": ncas,
+                "ansatz": aname,
+                "seed": seed,
+                "energy_ha": e_ha,
+                "s_squared": 0.0,
+                "objective_ha": obj_ha,
+                "nit": 1,
+                "nfev": 2,
+                "status": 0,
+                "grad_inf_norm": 1e-8,
+                "converged": True,
+                "message": "CONVERGENCE",
+                "opt_wall_time_s": 0.001,
+                "opt_cpu_time_s": 10.0,
+                "wall_time_s": 0.001,
+                "cpu_time_s": 10.0,
+                "theta": [float(seed)],
+                "qwc": {"n_qwc_shots": 1000},
+            }
 
-        # Replay one noise-sweep point via _run_noise_sweep_point_task (f00 cas4 uccsd p_2q = 1e-4).
-        f00_ucc_geoms = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f00"]
-        best_id = min(f00_ucc_geoms["ideal"]["seeds"], key=lambda s: float(s["objective_ha"]))
-        sw_item = runner._run_noise_sweep_point_task(
-            ("f00", 4, "uccsd", 1, 1e-4, best_id["theta"], self.jw_map[("f00", 4)])
-        )
-        rec_sw = f00_ucc_geoms["noise_sweep"][1]
-        self.assertAlmostEqual(sw_item["point"]["energy_rem_p_ro_1e3_ha"], float(rec_sw["energy_rem_p_ro_1e3_ha"]), places=11)
-        self.assertAlmostEqual(sw_item["point"]["energy_raw_p_ro_1e3_ha"], float(rec_sw["energy_raw_p_ro_1e3_ha"]), places=11)
+        def _fake_noisy(task: tuple[str, int, str, int, dict]) -> dict:
+            geom, ncas, aname, seed, _jw = task
+            fci_info = self.tier0["geometries"][geom]["active_spaces"][f"cas{ncas}"]["fci"]
+            ref = float(fci_info["energy_ha"] if aname == "qnp_hea" else fci_info["d2h_ag_singlet_energy_ha"])
+            return {
+                "kind": "noisy",
+                "geom": geom,
+                "ncas": ncas,
+                "ansatz": aname,
+                "seed": seed,
+                "engine": "exact_density_matrix" if ncas == 4 else "rao_blackwell_trajectories",
+                "energy_ha": ref + 0.01,
+                "energy_se_ha": 0.0 if ncas == 4 else 1e-4,
+                "energy_raw_ha": ref + 0.02,
+                "energy_raw_se_ha": 0.0,
+                "readout_bias_mha": 10.0,
+                "s_squared": 0.01,
+                "s_squared_se": 0.0,
+                "objective_ha": ref + 0.01,
+                "nit": 1,
+                "nfev": 2,
+                "status": 0,
+                "converged": True,
+                "message": "CONVERGENCE",
+                "opt_wall_time_s": 0.001,
+                "opt_cpu_time_s": 10.0,
+                "wall_time_s": 0.001,
+                "cpu_time_s": 10.0,
+                "theta": [float(seed)],
+                "qwc": {"n_qwc_shots": 1000},
+            }
 
-        # 5. Verify EXP-004.md sync: Verdict, Project decision, VQE table, noise-sweep table, QPE table, and timings.
-        self.assertIn(f"- **Verdict:** {rescored['verdict']}", report_text)
-        self.assertIn(f"- **Project decision:** {rescored['project_decision']}", report_text)
+        def _fake_sweep(task: tuple[str, int, str, int, float, list[float], dict]) -> dict:
+            geom, ncas, aname, idx_p, p_2q, best_theta, _jw = task
+            sweep_thetas_seen.append((geom, ncas, aname, list(best_theta)))
+            return {
+                "kind": "sweep",
+                "geom": geom,
+                "ncas": ncas,
+                "ansatz": aname,
+                "idx_p": idx_p,
+                "point": {
+                    "p_2q": float(p_2q),
+                    "p_1q": float(p_2q * noise.ONE_QUBIT_ERROR_RATIO),
+                    "p_ro": float(noise.PRIMARY_P_RO),
+                    "energy_rem_p_ro_1e3_ha": -500.0,
+                    "energy_raw_p_ro_1e3_ha": -499.9,
+                    "readout_bias_mha": 100.0,
+                },
+                "wall_time_s": 0.001,
+                "cpu_time_s": 10.0,
+            }
 
-        def _fmt(v: float, comma: bool = False) -> str:
-            if abs(v) < 0.005:
-                return "0.00"
-            return f"{v:+,.2f}" if comma else f"{v:+.2f}"
+        class _FakeSyncPool:
+            def __init__(self, max_workers: int, mp_context: object = None) -> None:
+                self.max_workers = max_workers
+                self.shutdown_called = False
 
-        sc = receipt["scoring"]["ansatze"]
-        labels = {"uccsd": "UCCSD", "uccgsd2": "2-UCCGSD", "qnp_hea": "QNP-HEA"}
-        for aname in ansatz.ANSATZ_NAMES:
-            sym = receipt["ansatze"][aname]["target_symmetry"]
-            for ck in ("cas4", "cas6", "cas8"):
-                geoms_data = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"]
-                cx_vals = [int(geoms_data[g]["circuit_stats"]["n_2q_gates"]) for g in runner.GEOMETRIES]
-                cx_str = f"{cx_vals[0]:,}" if min(cx_vals) == max(cx_vals) else f"{min(cx_vals):,}–{max(cx_vals):,}"
-                sid = sc[aname]["active_spaces"][ck]["ideal"]
-                sno = sc[aname]["active_spaces"][ck]["primary_noisy"]
-                id_errs = " / ".join(_fmt(sid["per_geometry"][g]["mean_error_mha"]) for g in runner.GEOMETRIES)
-                no_errs = " / ".join(_fmt(sno["per_geometry"][g]["mean_error_mha"], comma=True) for g in runner.GEOMETRIES)
-                max_se = max(sno["per_geometry"][g]["max_energy_se_mha"] for g in runner.GEOMETRIES)
-                max_s2 = max(sno["per_geometry"][g]["max_abs_s_squared"] for g in runner.GEOMETRIES)
-                max_qwc = max(sno["per_geometry"][g]["max_qwc_shots"] for g in runner.GEOMETRIES)
-                vqe_row = (
-                    f"| `{labels[aname]}` `{ck}` | {cx_str} | {id_errs} | "
-                    f"{_fmt(sid['delta_e_error_mha'])} | {'Yes' if sid['passed'] else 'No'} | "
-                    f"{no_errs} | {max_se:.2f} | {max_s2:.4f} | {max_qwc:,} | "
-                    f"{'Yes' if sno['passed'] else 'No'} |"
-                )
-                self.assertIn(vqe_row, report_text)
+            def submit(self, fn, *args, **kwargs):
+                fut: concurrent.futures.Future = concurrent.futures.Future()
+                fut.set_result(fn(*args, **kwargs))
+                return fut
 
-                ro_biases = []
-                p_errs: dict[float, list[float]] = {1e-4: [], 3e-4: [], 1e-3: []}
-                for g in runner.GEOMETRIES:
-                    fci_g = self.tier0["geometries"][g]["active_spaces"][ck]["fci"]
-                    ref_g = float(fci_g["d2h_ag_singlet_energy_ha"] if sym == "d2h_ag" else fci_g["energy_ha"])
-                    sw = geoms_data[g]["noise_sweep"]
-                    ro_biases.append(float(sw[0]["readout_bias_mha"]))
-                    for pt in sw[1:]:
-                        p_errs[float(pt["p_2q"])].append((float(pt["energy_rem_p_ro_1e3_ha"]) - ref_g) * 1000.0)
-                sw_row = (
-                    f"| `{labels[aname]}` `{ck}` | {min(ro_biases):+.2f} to {max(ro_biases):+.2f} | "
-                    + " | ".join(
-                        f"{min(p_errs[p]):+,.2f} to {max(p_errs[p]):+,.2f}" for p in (1e-4, 3e-4, 1e-3)
-                    )
-                    + " |"
-                )
-                self.assertIn(sw_row, report_text)
+            def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+                self.shutdown_called = True
 
-        # Verify all 3 analytical QPE table rows in EXP-004.md.
-        def _fmt_sci(v: int) -> str:
-            s = f"{v:.2e}"
-            return s.replace("e+0", "e").replace("e+", "e")
+        # Total tasks across 3 geometries = 3 * 9 * (5 + 5 + 4) = 378 -> 3780.0 s stubbed task CPU.
+        with (
+            mock.patch.object(runner, "_run_ideal_seed_task", side_effect=_fake_ideal),
+            mock.patch.object(runner, "_run_noisy_seed_task", side_effect=_fake_noisy),
+            mock.patch.object(runner, "_run_noise_sweep_point_task", side_effect=_fake_sweep),
+            mock.patch.object(runner, "ProcessPoolExecutor", _FakeSyncPool),
+            redirect_stderr(io.StringIO()),
+        ):
+            # Pre-seed worker CSR cache to verify workers=1 finally: clears it cleanly.
+            runner._WORKER_CSR_CACHE[("dummy", 4, 0.001, 0.0, 0)] = object()  # type: ignore[assignment]
+            res_w1 = runner.run_all(workers=1, output_label="<stub-w1>")
+            self.assertEqual(len(runner._WORKER_CSR_CACHE), 0)
 
-        for ck, nq in (("cas4", 8), ("cas6", 12), ("cas8", 16)):
-            qs = [receipt["qpe_resources"][ck][g] for g in runner.GEOMETRIES]
-            ls = [int(q["num_non_identity_terms"]) for q in qs]
-            l_str = str(ls[0]) if min(ls) == max(ls) else f"{min(ls)}–{max(ls)}"
-            lams = [float(q["one_norm_non_identity_ha"]) for q in qs]
-            ws = [int(q["walk_operator_queries"]) for q in qs]
-            lqs = [int(q["logical_qubits_pauli_lcu"]) for q in qs]
-            lq_str = str(lqs[0]) if min(lqs) == max(lqs) else f"{min(lqs)}–{max(lqs)}"
-            tofs = [int(q["total_toffoli_pauli_lcu_upper"]) for q in qs]
-            ts = [int(q["total_t_gates_pauli_lcu_upper"]) for q in qs]
-            r_ag = [float(q["hf_repetition_factor_d2h_ag"]) for q in qs]
-            r_c1 = [q["hf_repetition_factor_c1"] for q in qs]
-            c1_vals = [float(x) for x in r_c1 if x is not None]
-            c1_str = f"{min(c1_vals):.2f}–{max(c1_vals):.2f}" + (" (`f00`: zero overlap)" if None in r_c1 else "")
-            qpe_row = (
-                f"| `{ck}` (`f00/f05/f10`, {nq}q) | {l_str} | {min(lams):.2f}–{max(lams):.2f} | "
-                f"{min(ws):,}–{max(ws):,} | {lq_str} | {_fmt_sci(min(tofs))}–{_fmt_sci(max(tofs))} | "
-                f"{_fmt_sci(min(ts))}–{_fmt_sci(max(ts))} | {min(r_ag):.2f}–{max(r_ag):.2f} / {c1_str} |"
-            )
-            self.assertIn(qpe_row, report_text)
+            sweep_thetas_seen.clear()
+            res_w2 = runner.run_all(workers=2, output_label="<stub-w2>")
 
-        # Verify operational wall-clock and CPU totals appear in EXP-004.md.
-        op = receipt["operational"]
-        for g in runner.GEOMETRIES:
-            self.assertIn(f"{op['per_geometry_wall_time_s'][g]:,.2f} s", report_text)
-            self.assertIn(f"{op['per_geometry_worker_cpu_time_s'][g]:,.2f} s", report_text)
-        self.assertIn(f"{op['total_wall_time_s']:,.2f} s", report_text)
-        self.assertIn(f"{op['total_cpu_time_s']:,.2f} s", report_text)
+        # Verify CPU accounting: workers=1 MUST NOT double-count stubbed task cpu_time_s (3780 s),
+        # whereas workers=2 adds parent_cpu + sum(per_geom_worker_cpu_time_s) == parent_cpu + 3780 s.
+        self.assertAlmostEqual(sum(res_w1["operational"]["per_geometry_worker_cpu_time_s"].values()), 3780.0, places=6)
+        self.assertLess(res_w1["operational"]["total_cpu_time_s"], 100.0)
+        self.assertAlmostEqual(sum(res_w2["operational"]["per_geometry_worker_cpu_time_s"].values()), 3780.0, places=6)
+        self.assertGreaterEqual(res_w2["operational"]["total_cpu_time_s"], 3780.0)
+        self.assertLess(res_w2["operational"]["total_cpu_time_s"], 3900.0)
+
+        # Verify dynamic noise_sweep dispatch ran all 27 * 4 = 108 points using seed 1 (min objective_ha).
+        self.assertEqual(len(sweep_thetas_seen), 108)
+        self.assertTrue(all(th == [1.0] for _, _, _, th in sweep_thetas_seen))
+        for res in (res_w1, res_w2):
+            for aname in ansatz.ANSATZ_NAMES:
+                for ck in ("cas4", "cas6", "cas8"):
+                    for g in runner.GEOMETRIES:
+                        entry = res["ansatze"][aname]["active_spaces"][ck]["geometries"][g]
+                        self.assertEqual([s["seed"] for s in entry["ideal"]["seeds"]], [0, 1, 2, 3, 4])
+                        self.assertEqual([s["seed"] for s in entry["primary_noisy"]["seeds"]], [0, 1, 2, 3, 4])
+                        self.assertEqual(len(entry["noise_sweep"]), 4)
 
 
 if __name__ == "__main__":

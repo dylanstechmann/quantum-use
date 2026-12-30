@@ -20,6 +20,9 @@ __all__ = (
     "QWC_SHOT_CAP_CAS4",
     "QWC_SHOT_CAP_CAS6",
     "QWC_SHOT_CAP_CAS8",
+    "REQUIRED_ACTIVE_SPACES",
+    "REQUIRED_GEOMETRIES",
+    "REQUIRED_SEEDS",
     "SEED_STD_LIMIT_MHA",
     "SPIN_PURITY_LIMIT",
     "WALL_TIME_LIMIT_S",
@@ -48,8 +51,10 @@ PREREGISTERED_TARGET_SYMMETRY = (
 )
 COST_LIMIT_USD = 0.0
 WALL_TIME_LIMIT_S = 600.0
-_REQUIRED_GEOMETRIES = ("f00", "f05", "f10")
-_REQUIRED_SEEDS = frozenset((0, 1, 2, 3, 4))
+# Tuple literals so tools/check_scope_drift.py pins all scoring-domain invariants.
+REQUIRED_GEOMETRIES = ("f00", "f05", "f10")
+REQUIRED_ACTIVE_SPACES = (4, 6, 8)
+REQUIRED_SEEDS = (0, 1, 2, 3, 4)
 
 QWCGroup = tuple[dict[int, str], list[tuple[str, float, dict[int, str], int, int, int]]]
 
@@ -321,7 +326,14 @@ class DenseQWCEnsembleAccumulator:
         self._chunk_idx += 1
 
     def add_trajectory(self, psi: np.ndarray) -> None:
-        vec = np.asarray(psi, dtype=np.float64).copy()
+        if self.total_count >= self.n_traj:
+            raise ValueError(
+                f"DenseQWCEnsembleAccumulator received more trajectories than configured n_traj={self.n_traj}"
+            )
+        vec = np.asarray(psi, dtype=np.float64)
+        if vec.ndim != 1 or vec.shape[0] != self.dim:
+            raise ValueError(f"Expected 1D trajectory vector of length {self.dim}, got shape {vec.shape}")
+        vec = vec.copy()
         nz = np.flatnonzero(np.abs(vec) > 1e-15)
         if len(nz) <= (self.dim // 2):
             self._fold_vecs.append((vec, nz, vec[nz]))
@@ -332,9 +344,19 @@ class DenseQWCEnsembleAccumulator:
             self._flush_chunk()
 
     def finalize(self, ideal_vec: np.ndarray, p_zero_error: float) -> dict[str, Any]:
+        ideal_arr = np.asarray(ideal_vec, dtype=np.float64)
+        if ideal_arr.ndim != 1 or ideal_arr.shape[0] != self.dim:
+            raise ValueError(
+                f"Expected 1D ideal statevector of length {self.dim}, got shape {ideal_arr.shape}"
+            )
+        if p_zero_error < 1.0 and self.n_traj > 0 and self.total_count != self.n_traj:
+            raise ValueError(
+                f"DenseQWCEnsembleAccumulator expected {self.n_traj} trajectories before finalize(), "
+                f"got {self.total_count}"
+            )
         if self._fold_vecs:
             self._flush_chunk()
-        ideal_exps = _batch_dense_real_pauli_expectations(ideal_vec, self.by_xm, self.basis)
+        ideal_exps = _batch_dense_real_pauli_expectations(ideal_arr, self.by_xm, self.basis)
         if self.total_count == 0 or p_zero_error >= 1.0:
             res = _assemble_qwc_metrics(
                 self.groups, ideal_exps, float(self.jw_obj["one_norm_non_identity"]), self.p_ro
@@ -421,7 +443,10 @@ def estimate_qpe_resources(
 def _require_finite_float(value: Any, label: str, *, min_value: float | None = None) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Expected numeric {label}, got {type(value).__name__}: {value!r}")
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"Out-of-range numeric {label}: {value!r}") from exc
     if not math.isfinite(out):
         raise ValueError(f"Non-finite {label}: {value!r}")
     if min_value is not None and out < min_value:
@@ -467,21 +492,25 @@ def _score_regime_space(
     best_energies: dict[str, float] = {}
     ref_energies: dict[str, float] = {}
 
-    for geom in _REQUIRED_GEOMETRIES:
+    required_seed_set = frozenset(REQUIRED_SEEDS)
+    n_required_seeds = len(REQUIRED_SEEDS)
+
+    for geom in REQUIRED_GEOMETRIES:
         fci_info = tier0_geoms[geom]["active_spaces"][cas_key]["fci"]
         e_ref = _ref_energy(fci_info, target_symmetry)
         e_ag = _require_finite_float(fci_info["d2h_ag_singlet_energy_ha"], "d2h_ag_singlet_energy_ha")
         ref_energies[geom] = e_ref
 
         seeds = geom_runs[geom][regime]["seeds"]
-        if not isinstance(seeds, list) or len(seeds) != 5:
+        if not isinstance(seeds, list) or len(seeds) != n_required_seeds:
             raise ValueError(
-                f"Expected 5 seeds for {ansatz_name} {cas_key} {geom} {regime}, got {len(seeds) if isinstance(seeds, list) else type(seeds).__name__}"
+                f"Expected {n_required_seeds} seeds for {ansatz_name} {cas_key} {geom} {regime}, "
+                f"got {len(seeds) if isinstance(seeds, list) else type(seeds).__name__}"
             )
         seed_ids = {_require_strict_int(s["seed"], f"{ansatz_name} {cas_key} {geom} {regime} seed") for s in seeds}
-        if seed_ids != _REQUIRED_SEEDS:
+        if seed_ids != required_seed_set:
             raise ValueError(
-                f"Expected distinct seed IDs {sorted(_REQUIRED_SEEDS)} for "
+                f"Expected distinct seed IDs {sorted(required_seed_set)} for "
                 f"{ansatz_name} {cas_key} {geom} {regime}, got {sorted(seed_ids)}"
             )
 
@@ -493,15 +522,20 @@ def _score_regime_space(
             _require_finite_float(s["s_squared"], f"{ansatz_name} {cas_key} {geom} {regime} s_squared")
             for s in seeds
         ]
-        se_mha_vals = [
-            _require_finite_float(
-                s.get("energy_se_ha", 0.0),
-                f"{ansatz_name} {cas_key} {geom} {regime} energy_se_ha",
-                min_value=0.0,
+        se_mha_vals: list[float] = []
+        for s in seeds:
+            if regime == "primary_noisy" and "energy_se_ha" not in s:
+                raise ValueError(
+                    f"Missing energy_se_ha for {ansatz_name} {cas_key} {geom} {regime} seed {s['seed']}"
+                )
+            se_mha_vals.append(
+                _require_finite_float(
+                    s.get("energy_se_ha", 0.0),
+                    f"{ansatz_name} {cas_key} {geom} {regime} energy_se_ha",
+                    min_value=0.0,
+                )
+                * 1000.0
             )
-            * 1000.0
-            for s in seeds
-        ]
         qwc_shots = [
             _require_strict_int(
                 s["qwc"]["n_qwc_shots"],
@@ -510,7 +544,13 @@ def _score_regime_space(
             )
             for s in seeds
         ]
-        seeds_converged = sum(1 for s in seeds if s.get("converged") is True)
+        for s in seeds:
+            if not isinstance(s.get("converged"), bool):
+                raise ValueError(
+                    f"Expected boolean converged flag for {ansatz_name} {cas_key} {geom} {regime} "
+                    f"seed {s['seed']}, got {s.get('converged')!r}"
+                )
+        seeds_converged = sum(1 for s in seeds if s["converged"])
 
         abs_errs_mha = [abs(e - e_ref) * 1000.0 for e in energies]
         signed_errs_mha = [(e - e_ref) * 1000.0 for e in energies]
@@ -528,16 +568,23 @@ def _score_regime_space(
         seeds_within_spin = sum(1 for s2 in abs_s2 if s2 <= SPIN_PURITY_LIMIT)
         seeds_within_qwc = sum(1 for sh in qwc_shots if sh <= shot_cap)
 
-        g_acc = (abs(mean_e - e_ref) * 1000.0 <= CHEMICAL_ACCURACY_MHA) and (seeds_within_acc == 5)
-        g_spin = seeds_within_spin == 5
+        g_acc = (abs(mean_e - e_ref) * 1000.0 <= CHEMICAL_ACCURACY_MHA) and (seeds_within_acc == n_required_seeds)
+        g_spin = seeds_within_spin == n_required_seeds
         g_std = std_sample_mha <= SEED_STD_LIMIT_MHA
-        g_qwc = seeds_within_qwc == 5
+        g_qwc = seeds_within_qwc == n_required_seeds
 
         all_acc_pass = all_acc_pass and g_acc
         all_spin_pass = all_spin_pass and g_spin
-        all_seed_5_of_5_pass = all_seed_5_of_5_pass and (seeds_within_acc == 5)
+        all_seed_5_of_5_pass = all_seed_5_of_5_pass and (seeds_within_acc == n_required_seeds)
         all_seed_std_pass = all_seed_std_pass and g_std
         all_qwc_5_of_5_pass = all_qwc_5_of_5_pass and g_qwc
+
+        try:
+            mean_qwc = float(statistics.mean(qwc_shots))
+        except OverflowError as exc:
+            raise ValueError(f"Out-of-range qwc_shots mean for {ansatz_name} {cas_key} {geom}") from exc
+        if not math.isfinite(mean_qwc):
+            raise ValueError(f"Non-finite qwc_shots mean for {ansatz_name} {cas_key} {geom}")
 
         per_geom[geom] = {
             "ref_energy_ha": e_ref,
@@ -553,7 +600,7 @@ def _score_regime_space(
             "max_abs_s_squared": max(abs_s2),
             "mean_s_squared": statistics.mean(s2_vals),
             "max_qwc_shots": max(qwc_shots),
-            "mean_qwc_shots": statistics.mean(qwc_shots),
+            "mean_qwc_shots": mean_qwc,
             "seeds_converged": seeds_converged,
             "seeds_within_1p6_mha": seeds_within_acc,
             "seeds_within_spin_limit": seeds_within_spin,
@@ -604,14 +651,14 @@ def score_exp004(results: dict[str, Any], tier0_receipt: dict[str, Any]) -> dict
     )
     cost_pass = marginal_cost_usd <= COST_LIMIT_USD
     per_geom_wall = op["per_geometry_wall_time_s"]
-    if not isinstance(per_geom_wall, dict) or set(per_geom_wall.keys()) != set(_REQUIRED_GEOMETRIES):
+    if not isinstance(per_geom_wall, dict) or set(per_geom_wall.keys()) != set(REQUIRED_GEOMETRIES):
         raise ValueError(
-            f"per_geometry_wall_time_s must have exact keys {sorted(_REQUIRED_GEOMETRIES)}, "
+            f"per_geometry_wall_time_s must have exact keys {sorted(REQUIRED_GEOMETRIES)}, "
             f"got {sorted(per_geom_wall.keys()) if isinstance(per_geom_wall, dict) else type(per_geom_wall).__name__}"
         )
     wall_vals = [
         _require_finite_float(per_geom_wall[g], f"per_geometry_wall_time_s[{g}]", min_value=0.0)
-        for g in _REQUIRED_GEOMETRIES
+        for g in REQUIRED_GEOMETRIES
     ]
     max_geom_wall = max(wall_vals)
     wall_bound_pass = max_geom_wall <= WALL_TIME_LIMIT_S
@@ -631,7 +678,7 @@ def score_exp004(results: dict[str, Any], tier0_receipt: dict[str, Any]) -> dict
         by_space: dict[str, Any] = {}
         passed_all_spaces_and_regimes = True
 
-        for ncas in (4, 6, 8):
+        for ncas in REQUIRED_ACTIVE_SPACES:
             cas_key = f"cas{ncas}"
             geom_runs = ans_data["active_spaces"][cas_key]["geometries"]
             ideal_score = _score_regime_space(

@@ -24,6 +24,7 @@ for _env in (
     os.environ.setdefault(_env, "1")
 
 import argparse
+import errno
 import hashlib
 import json
 import multiprocessing
@@ -80,9 +81,19 @@ SOURCE_FILES = (
     "requirements.txt",
 )
 
-# Per-worker CSR operator cache keyed by (geom, ncas); evicted whenever geom changes so RAM stays bounded.
-_WORKER_CSR_CACHE: dict[tuple[str, int], noise.TrajectoryOperators] = {}
+# Per-worker CSR operator cache keyed by (geom, ncas, p_ro, term_fingerprint); evicted on geom change.
+_WORKER_CSR_CACHE: dict[tuple[str, int, float, float, int], noise.TrajectoryOperators] = {}
 _THETA_INLINE_RE = re.compile(r'("theta": \[)\n([^\]]+?)\n(\s*\])')
+_LINK_FALLBACK_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EOPNOTSUPP,
+        errno.EXDEV,
+        errno.ENOSYS,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -96,6 +107,13 @@ def sha256_file(path: Path) -> str:
 def _is_symlink_or_junction(path: Path) -> bool:
     if path.is_symlink():
         return True
+    try:
+        st = path.lstat()
+        reparse_tag = getattr(st, "st_reparse_tag", 0)
+        if reparse_tag == _IO_REPARSE_TAG_MOUNT_POINT:
+            return True
+    except OSError:
+        pass
     is_junction = getattr(path, "is_junction", None)
     return bool(is_junction()) if callable(is_junction) else False
 
@@ -157,13 +175,16 @@ def write_new_bytes(path: Path, data: bytes) -> None:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+            linked = False
             try:
                 os.link(tmp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                os.unlink(tmp_name, dir_fd=dir_fd)
-                tmp_created = False
+                linked = True
             except FileExistsError:
                 raise
-            except OSError:
+            except OSError as exc:
+                if exc.errno not in _LINK_FALLBACK_ERRNOS:
+                    raise
+            if not linked:
                 # Fallback for filesystems without hard-link support: dir_fd-pinned O_EXCL write.
                 out_fd = os.open(path.name, open_flags, 0o644, dir_fd=dir_fd)
                 out_created = True
@@ -179,8 +200,8 @@ def write_new_bytes(path: Path, data: bytes) -> None:
                         except OSError:
                             pass
                     raise
-                os.unlink(tmp_name, dir_fd=dir_fd)
-                tmp_created = False
+            os.unlink(tmp_name, dir_fd=dir_fd)
+            tmp_created = False
         except BaseException:
             if tmp_created:
                 try:
@@ -201,13 +222,15 @@ def write_new_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        linked = False
         try:
             os.link(tmp_path, path)
-            tmp_path.unlink()
-            tmp_created = False
+            linked = True
         except FileExistsError:
             raise
         except OSError:
+            pass
+        if not linked:
             created_out = False
             try:
                 with path.open("xb") as out_handle:
@@ -222,8 +245,11 @@ def write_new_bytes(path: Path, data: bytes) -> None:
                     except OSError:
                         pass
                 raise
+        try:
             tmp_path.unlink()
-            tmp_created = False
+        except OSError:
+            pass
+        tmp_created = False
     except BaseException:
         if tmp_created:
             try:
@@ -240,7 +266,12 @@ def read_bounded_regular_json(path: Path, max_bytes: int = MAX_SCORE_RECEIPT_BYT
     if _is_symlink_or_junction(path):
         raise ValueError(f"Input path must not be a symbolic link or junction: {path}")
 
-    open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     fd = os.open(path, open_flags)
     try:
         st = os.fstat(fd)
@@ -307,15 +338,23 @@ def _deterministic_seed(
     return tag_offset + 10_000 * ncas + 1_000 * geom_idx + 100 * ans_idx + 10 * int(seed) + int(extra)
 
 
-def _get_worker_trajectory_ops(geom: str, ncas: int, jw_obj: dict[str, Any]) -> noise.TrajectoryOperators:
-    key = (geom, ncas)
+def _get_worker_trajectory_ops(
+    geom: str, ncas: int, jw_obj: dict[str, Any], p_ro: float = noise.PRIMARY_P_RO
+) -> noise.TrajectoryOperators:
+    key = (
+        geom,
+        ncas,
+        float(p_ro),
+        float(jw_obj.get("one_norm_non_identity", 0.0)),
+        int(jw_obj.get("num_pauli_terms", len(jw_obj.get("terms", {})))),
+    )
     cached = _WORKER_CSR_CACHE.get(key)
     if cached is not None:
         return cached
     # Evict previous geometry entries so worker RAM stays bounded to one geometry.
     for old_key in [k for k in _WORKER_CSR_CACHE if k[0] != geom]:
         del _WORKER_CSR_CACHE[old_key]
-    ops = noise.build_trajectory_operators(jw_obj, ncas, p_ro=noise.PRIMARY_P_RO)
+    ops = noise.build_trajectory_operators(jw_obj, ncas, p_ro=p_ro)
     _WORKER_CSR_CACHE[key] = ops
     return ops
 
@@ -511,12 +550,18 @@ def _run_noise_sweep_point_task(
 
 
 def _resolve_git_executable() -> str | None:
-    """Resolve git strictly from PATH entries excluding empty/'.' CWD entries."""
+    """Resolve git strictly from absolute PATH directories (never CWD or relative entries)."""
     raw_path = os.environ.get("PATH", "")
-    safe_entries = [entry for entry in raw_path.split(os.pathsep) if entry and entry not in (".", "./", ".\\")]
-    if not safe_entries:
-        return None
-    return shutil.which("git", path=os.pathsep.join(safe_entries))
+    for entry in raw_path.split(os.pathsep):
+        cleaned = entry.strip('"') if os.name == "nt" else entry
+        if not cleaned or not Path(cleaned).is_absolute():
+            continue
+        # Probing os.path.join(cleaned, "git") passes a non-empty dirname so Windows shutil.which
+        # does not prepend os.curdir via NeedCurrentDirectoryForExePath while still honoring PATHEXT.
+        found = shutil.which(os.path.join(cleaned, "git"))
+        if found is not None:
+            return found
+    return None
 
 
 def _read_loadavg() -> list[float] | None:
@@ -600,8 +645,9 @@ def _safe_mp_context() -> multiprocessing.context.BaseContext:
 
 def _validate_receipt_for_scoring(existing: dict[str, Any]) -> None:
     """Validate receipt envelope, Tier-0 hash, and preregistered config before --score-only."""
-    if existing.get("schema_version") != 1:
-        raise ValueError(f"Unsupported receipt schema_version: {existing.get('schema_version')!r}")
+    schema_version = existing.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
+        raise ValueError(f"Unsupported receipt schema_version: {schema_version!r}")
     if existing.get("experiment_id") != "EXP-004":
         raise ValueError(f"Unexpected experiment_id: {existing.get('experiment_id')!r}")
     if existing.get("stage") != "tier1_vqe_qpe":
@@ -633,15 +679,15 @@ def _validate_receipt_for_scoring(existing: dict[str, Any]) -> None:
 
 
 def _lpt_pair_order() -> tuple[tuple[int, str], ...]:
-    """Longest-processing-time-first ordering of (ncas, ansatz), verified against ACTIVE_SPACES x ANSATZ_NAMES."""
+    """Longest-processing-time-first ordering of (ncas, ansatz) by measured Tier-1 CPU cost."""
     order = (
-        (8, "uccgsd2"),
         (4, "uccgsd2"),
-        (8, "qnp_hea"),
-        (6, "uccgsd2"),
         (4, "qnp_hea"),
-        (6, "qnp_hea"),
+        (8, "uccgsd2"),
+        (8, "qnp_hea"),
         (8, "uccsd"),
+        (6, "qnp_hea"),
+        (6, "uccgsd2"),
         (6, "uccsd"),
         (4, "uccsd"),
     )
@@ -649,6 +695,26 @@ def _lpt_pair_order() -> tuple[tuple[int, str], ...]:
     if set(order) != expected or len(order) != len(expected):
         raise RuntimeError(f"LPT order mismatch vs ACTIVE_SPACES x ANSATZ_NAMES: {order}")
     return order
+
+
+def _terminate_pool_workers(pool: ProcessPoolExecutor) -> None:
+    """Promptly terminate active child worker processes on interrupt/failure before shutdown."""
+    procs = list(getattr(pool, "_processes", {}).values())
+    for proc in procs:
+        if proc.is_alive():
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    for proc in procs:
+        if proc.is_alive():
+            proc.join(timeout=2.0)
+    for proc in procs:
+        if proc.is_alive():
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
 
 def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
@@ -702,175 +768,197 @@ def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
             qpe_resources[cas_key][geom] = metrics.estimate_qpe_resources(jw_map[(geom, ncas)], fci_info)
 
     lpt_order = _lpt_pair_order()
+    heavy_noisy_pairs = lpt_order[:4]
+    light_noisy_pairs = lpt_order[4:]
     per_geom_wall_s: dict[str, float] = {}
     per_geom_cpu_s: dict[str, float] = {}
     total_tasks_per_geom = len(lpt_order) * (2 * len(SEEDS) + len(noise.NOISE_SWEEP_P2Q))
 
-    def _run_geometry_in_process(geom: str) -> tuple[float, float]:
+    def _run_geometry(geom: str, pool: ProcessPoolExecutor | None) -> tuple[float, float]:
+        """Unified geometry orchestration for both in-process (workers == 1) and pool modes."""
         g_wall0 = time.perf_counter()
+        last_progress_t = g_wall0
         g_cpu_sum = 0.0
         done = 0
-        for ncas, ansatz_name in lpt_order:
+
+        ideal_done_counts: dict[tuple[int, str], int] = {}
+        sweep_buckets: dict[tuple[int, str], list[tuple[int, dict[str, Any]]]] = {}
+        sweep_task_walls: dict[tuple[int, str], float] = {}
+        sweep_cpus: dict[tuple[int, str], float] = {}
+
+        def _record_result(item: dict[str, Any]) -> list[tuple[str, tuple[Any, ...]]]:
+            nonlocal g_cpu_sum, done, last_progress_t
+            done += 1
+            g_cpu_sum += float(item["cpu_time_s"])
+            kind = item["kind"]
+            ncas = int(item["ncas"])
+            ansatz_name = str(item["ansatz"])
             cas_key = f"cas{ncas}"
             entry = ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom]
-            for seed in SEEDS:
-                item = _run_ideal_seed_task((geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]))
+            new_sweeps: list[tuple[str, tuple[Any, ...]]] = []
+
+            if kind == "ideal":
                 entry["ideal"]["seeds"].append(
                     {k: v for k, v in item.items() if k not in ("kind", "geom", "ncas", "ansatz")}
                 )
-                g_cpu_sum += float(item["cpu_time_s"])
-                done += 1
-            entry["ideal"]["seeds"].sort(key=lambda s: int(s["seed"]))
-            best_seed = min(entry["ideal"]["seeds"], key=lambda s: float(s["objective_ha"]))
-            pts: list[tuple[int, dict[str, Any]]] = []
-            sw_wall = 0.0
-            sw_cpu = 0.0
-            for idx_p, p_2q in enumerate(noise.NOISE_SWEEP_P2Q):
-                sw = _run_noise_sweep_point_task(
-                    (geom, ncas, ansatz_name, idx_p, float(p_2q), best_seed["theta"], jw_map[(geom, ncas)])
-                )
-                pts.append((sw["idx_p"], sw["point"]))
-                sw_wall += float(sw["wall_time_s"])
-                sw_cpu += float(sw["cpu_time_s"])
-                g_cpu_sum += float(sw["cpu_time_s"])
-                done += 1
-            pts.sort(key=lambda pair: pair[0])
-            entry["noise_sweep"] = [pt for _, pt in pts]
-            entry["noise_sweep_task_wall_time_s"] = sw_wall
-            entry["noise_sweep_cpu_time_s"] = sw_cpu
-            for seed in SEEDS:
-                nitem = _run_noisy_seed_task((geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]))
+                pair_key = (ncas, ansatz_name)
+                ideal_done_counts[pair_key] = ideal_done_counts.get(pair_key, 0) + 1
+                if ideal_done_counts[pair_key] == len(SEEDS):
+                    seeds_list = entry["ideal"]["seeds"]
+                    seeds_list.sort(key=lambda s: int(s["seed"]))
+                    # Select best singlet seed by penalized objective_ha (protects f00 cas8 qnp_hea).
+                    best_seed = min(seeds_list, key=lambda s: float(s["objective_ha"]))
+                    for idx_p, p_2q in enumerate(noise.NOISE_SWEEP_P2Q):
+                        lbl = f"sweep {geom} cas{ncas} {ansatz_name} p_2q={p_2q:g}"
+                        new_sweeps.append(
+                            (
+                                lbl,
+                                (
+                                    geom,
+                                    ncas,
+                                    ansatz_name,
+                                    idx_p,
+                                    float(p_2q),
+                                    best_seed["theta"],
+                                    jw_map[(geom, ncas)],
+                                ),
+                            )
+                        )
+            elif kind == "noisy":
                 entry["primary_noisy"]["seeds"].append(
-                    {k: v for k, v in nitem.items() if k not in ("kind", "geom", "ncas", "ansatz")}
+                    {k: v for k, v in item.items() if k not in ("kind", "geom", "ncas", "ansatz")}
                 )
-                g_cpu_sum += float(nitem["cpu_time_s"])
-                done += 1
-            entry["primary_noisy"]["seeds"].sort(key=lambda s: int(s["seed"]))
-            print(
-                f"[EXP-004 Tier-1] {geom}: {done}/{total_tasks_per_geom} tasks "
-                f"({time.perf_counter() - g_wall0:.1f}s elapsed)",
-                file=sys.stderr,
-                flush=True,
-            )
+            elif kind == "sweep":
+                pair_key = (ncas, ansatz_name)
+                sweep_buckets.setdefault(pair_key, []).append((item["idx_p"], item["point"]))
+                sweep_task_walls[pair_key] = sweep_task_walls.get(pair_key, 0.0) + float(item["wall_time_s"])
+                sweep_cpus[pair_key] = sweep_cpus.get(pair_key, 0.0) + float(item["cpu_time_s"])
+            else:
+                raise RuntimeError(f"Unknown task kind: {kind!r}")
+
+            now = time.perf_counter()
+            if done % 21 == 0 or done == total_tasks_per_geom or (now - last_progress_t) >= 60.0:
+                last_progress_t = now
+                print(
+                    f"[EXP-004 Tier-1] {geom}: {done}/{total_tasks_per_geom} tasks "
+                    f"({now - g_wall0:.1f}s elapsed)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return new_sweeps
+
+        # Schedule the 4 heaviest noisy pairs first so long DM/CRN optimizations start immediately
+        # without tail stragglers, followed by ideal tasks (triggering sweeps dynamically) and lighter noisy tasks.
+        initial_queue: list[tuple[Any, str, tuple[Any, ...]]] = []
+        for ncas, ansatz_name in heavy_noisy_pairs:
+            for seed in SEEDS:
+                initial_queue.append(
+                    (
+                        _run_noisy_seed_task,
+                        f"noisy {geom} cas{ncas} {ansatz_name} seed={seed}",
+                        (geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]),
+                    )
+                )
+        for ncas, ansatz_name in lpt_order:
+            for seed in SEEDS:
+                initial_queue.append(
+                    (
+                        _run_ideal_seed_task,
+                        f"ideal {geom} cas{ncas} {ansatz_name} seed={seed}",
+                        (geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]),
+                    )
+                )
+        for ncas, ansatz_name in light_noisy_pairs:
+            for seed in SEEDS:
+                initial_queue.append(
+                    (
+                        _run_noisy_seed_task,
+                        f"noisy {geom} cas{ncas} {ansatz_name} seed={seed}",
+                        (geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]),
+                    )
+                )
+
+        if pool is None:
+            for fn, label, task_args in initial_queue:
+                try:
+                    item = fn(task_args)
+                except Exception as exc:
+                    print(
+                        f"[EXP-004 Tier-1] ERROR: task {label} failed at {done}/{total_tasks_per_geom} "
+                        f"({time.perf_counter() - g_wall0:.1f}s): {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    raise
+                for sw_label, sw_args in _record_result(item):
+                    try:
+                        sw_item = _run_noise_sweep_point_task(sw_args)
+                    except Exception as exc:
+                        print(
+                            f"[EXP-004 Tier-1] ERROR: task {sw_label} failed at {done}/{total_tasks_per_geom} "
+                            f"({time.perf_counter() - g_wall0:.1f}s): {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        raise
+                    _record_result(sw_item)
+        else:
+            pending: dict[Any, str] = {
+                pool.submit(fn, task_args): label for fn, label, task_args in initial_queue
+            }
+            while pending:
+                for fut in as_completed(list(pending)):
+                    label = pending.pop(fut)
+                    try:
+                        item = fut.result()
+                    except Exception as exc:
+                        print(
+                            f"[EXP-004 Tier-1] ERROR: task {label} failed at {done}/{total_tasks_per_geom} "
+                            f"({time.perf_counter() - g_wall0:.1f}s): {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        raise
+                    new_sweeps = _record_result(item)
+                    if new_sweeps:
+                        for sw_label, sw_args in new_sweeps:
+                            pending[pool.submit(_run_noise_sweep_point_task, sw_args)] = sw_label
+                        break
+
+        for (ncas, ansatz_name), pts in sweep_buckets.items():
+            pts.sort(key=lambda pair: pair[0])
+            cas_key = f"cas{ncas}"
+            entry = ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom]
+            entry["noise_sweep"] = [pt for _, pt in pts]
+            entry["noise_sweep_task_wall_time_s"] = sweep_task_walls[(ncas, ansatz_name)]
+            entry["noise_sweep_cpu_time_s"] = sweep_cpus[(ncas, ansatz_name)]
+
+        for ncas in ACTIVE_SPACES:
+            cas_key = f"cas{ncas}"
+            for ansatz_name in ansatz.ANSATZ_NAMES:
+                ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom][
+                    "primary_noisy"
+                ]["seeds"].sort(key=lambda s: int(s["seed"]))
+
         return float(time.perf_counter() - g_wall0), float(g_cpu_sum)
 
     if workers == 1:
-        for geom in GEOMETRIES:
-            per_geom_wall_s[geom], per_geom_cpu_s[geom] = _run_geometry_in_process(geom)
-            print(
-                f"[EXP-004 Tier-1] geometry {geom} finished in {per_geom_wall_s[geom]:.2f} s wall "
-                f"({per_geom_cpu_s[geom]:.2f} s worker CPU)",
-                file=sys.stderr,
-                flush=True,
-            )
+        try:
+            for geom in GEOMETRIES:
+                per_geom_wall_s[geom], per_geom_cpu_s[geom] = _run_geometry(geom, None)
+                print(
+                    f"[EXP-004 Tier-1] geometry {geom} finished in {per_geom_wall_s[geom]:.2f} s wall "
+                    f"({per_geom_cpu_s[geom]:.2f} s worker CPU)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        finally:
+            _WORKER_CSR_CACHE.clear()
     else:
         pool = ProcessPoolExecutor(max_workers=workers, mp_context=_safe_mp_context())
         try:
             for geom in GEOMETRIES:
-                g_wall0 = time.perf_counter()
-                g_cpu_sum = 0.0
-                done = 0
-
-                # Submit both heaviest-first ideal tasks and independent noisy tasks immediately
-                # (no blocking ideal barrier), then submit each (ncas, ansatz) noise sweep as soon
-                # as its 5 ideal seeds complete so workers stay packed throughout the geometry.
-                pending: set[Any] = set()
-                for ncas, ansatz_name in lpt_order:
-                    for seed in SEEDS:
-                        pending.add(
-                            pool.submit(_run_ideal_seed_task, (geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]))
-                        )
-                for ncas, ansatz_name in lpt_order:
-                    for seed in SEEDS:
-                        pending.add(
-                            pool.submit(_run_noisy_seed_task, (geom, ncas, ansatz_name, seed, jw_map[(geom, ncas)]))
-                        )
-
-                ideal_done_counts: dict[tuple[int, str], int] = {}
-                sweep_buckets: dict[tuple[int, str], list[tuple[int, dict[str, Any]]]] = {}
-                sweep_task_walls: dict[tuple[int, str], float] = {}
-                sweep_cpus: dict[tuple[int, str], float] = {}
-
-                while pending:
-                    for fut in as_completed(list(pending)):
-                        pending.remove(fut)
-                        item = fut.result()
-                        done += 1
-                        g_cpu_sum += float(item["cpu_time_s"])
-                        kind = item["kind"]
-                        ncas = int(item["ncas"])
-                        ansatz_name = str(item["ansatz"])
-                        cas_key = f"cas{ncas}"
-                        entry = ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom]
-
-                        if kind == "ideal":
-                            entry["ideal"]["seeds"].append(
-                                {k: v for k, v in item.items() if k not in ("kind", "geom", "ncas", "ansatz")}
-                            )
-                            pair_key = (ncas, ansatz_name)
-                            ideal_done_counts[pair_key] = ideal_done_counts.get(pair_key, 0) + 1
-                            if ideal_done_counts[pair_key] == len(SEEDS):
-                                seeds_list = entry["ideal"]["seeds"]
-                                seeds_list.sort(key=lambda s: int(s["seed"]))
-                                # Select best singlet seed by penalized objective_ha (protects f00 cas8 qnp_hea).
-                                best_seed = min(seeds_list, key=lambda s: float(s["objective_ha"]))
-                                for idx_p, p_2q in enumerate(noise.NOISE_SWEEP_P2Q):
-                                    pending.add(
-                                        pool.submit(
-                                            _run_noise_sweep_point_task,
-                                            (
-                                                geom,
-                                                ncas,
-                                                ansatz_name,
-                                                idx_p,
-                                                float(p_2q),
-                                                best_seed["theta"],
-                                                jw_map[(geom, ncas)],
-                                            ),
-                                        )
-                                    )
-                        elif kind == "noisy":
-                            entry["primary_noisy"]["seeds"].append(
-                                {k: v for k, v in item.items() if k not in ("kind", "geom", "ncas", "ansatz")}
-                            )
-                        elif kind == "sweep":
-                            pair_key = (ncas, ansatz_name)
-                            sweep_buckets.setdefault(pair_key, []).append((item["idx_p"], item["point"]))
-                            sweep_task_walls[pair_key] = sweep_task_walls.get(pair_key, 0.0) + float(
-                                item["wall_time_s"]
-                            )
-                            sweep_cpus[pair_key] = sweep_cpus.get(pair_key, 0.0) + float(item["cpu_time_s"])
-                        else:
-                            raise RuntimeError(f"Unknown task kind: {kind!r}")
-
-                        if done % 21 == 0 or done == total_tasks_per_geom:
-                            print(
-                                f"[EXP-004 Tier-1] {geom}: {done}/{total_tasks_per_geom} tasks "
-                                f"({time.perf_counter() - g_wall0:.1f}s elapsed)",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-                        # Break to refresh as_completed when new sweep tasks were added.
-                        if kind == "ideal" and ideal_done_counts[(ncas, ansatz_name)] == len(SEEDS):
-                            break
-
-                for (ncas, ansatz_name), pts in sweep_buckets.items():
-                    pts.sort(key=lambda pair: pair[0])
-                    cas_key = f"cas{ncas}"
-                    entry = ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom]
-                    entry["noise_sweep"] = [pt for _, pt in pts]
-                    entry["noise_sweep_task_wall_time_s"] = sweep_task_walls[(ncas, ansatz_name)]
-                    entry["noise_sweep_cpu_time_s"] = sweep_cpus[(ncas, ansatz_name)]
-
-                for ncas in ACTIVE_SPACES:
-                    cas_key = f"cas{ncas}"
-                    for ansatz_name in ansatz.ANSATZ_NAMES:
-                        ansatze_payload[ansatz_name]["active_spaces"][cas_key]["geometries"][geom][
-                            "primary_noisy"
-                        ]["seeds"].sort(key=lambda s: int(s["seed"]))
-
-                per_geom_wall_s[geom] = float(time.perf_counter() - g_wall0)
-                per_geom_cpu_s[geom] = float(g_cpu_sum)
+                per_geom_wall_s[geom], per_geom_cpu_s[geom] = _run_geometry(geom, pool)
                 print(
                     f"[EXP-004 Tier-1] geometry {geom} finished in {per_geom_wall_s[geom]:.2f} s wall "
                     f"({per_geom_cpu_s[geom]:.2f} s worker CPU)",
@@ -878,6 +966,7 @@ def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
                     flush=True,
                 )
         except BaseException:
+            _terminate_pool_workers(pool)
             pool.shutdown(wait=True, cancel_futures=True)
             raise
         else:
@@ -886,7 +975,9 @@ def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
     prov["load_average_at_end"] = _read_loadavg()
     prov["completed_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     total_wall = float(time.perf_counter() - t_total_wall0)
-    total_cpu = float(time.process_time() - t_total_cpu0) + sum(per_geom_cpu_s.values())
+    parent_cpu = float(time.process_time() - t_total_cpu0)
+    # In workers == 1 mode, tasks run in-process so parent_cpu already includes all task CPU time.
+    total_cpu = parent_cpu if workers == 1 else parent_cpu + sum(per_geom_cpu_s.values())
 
     payload: dict[str, Any] = {
         "schema_version": 1,
@@ -971,7 +1062,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             existing = read_bounded_regular_json(args.score_only)
             _validate_receipt_for_scoring(existing)
             scored = metrics.score_exp004(existing, tier0)
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            rendered = json.dumps(scored, indent=2, sort_keys=True, allow_nan=False)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, json.JSONDecodeError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
 
@@ -986,9 +1078,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         try:
-            print(json.dumps(scored, indent=2, sort_keys=True, allow_nan=False))
+            print(rendered)
         except BrokenPipeError:
-            return 0
+            pass
         if scoring_match is False:
             print("ERROR: Recomputed scoring does not match embedded receipt['scoring'].", file=sys.stderr)
             return 1

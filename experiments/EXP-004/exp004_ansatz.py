@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, eye as sp_eye
 
 import jw_utils
 
@@ -100,6 +100,11 @@ def pauli_z_signs(values: np.ndarray, z_mask: int, n_qubits: int) -> np.ndarray:
 
 def hf_bitstring_index(n_orb: int, n_alpha: int, n_beta: int) -> int:
     """Return the blocked-ordering Hartree-Fock bitstring index for (n_alpha, n_beta)."""
+    for val, name in ((n_orb, "n_orb"), (n_alpha, "n_alpha"), (n_beta, "n_beta")):
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise TypeError(f"{name} must be an int, got {type(val).__name__}")
+    if not (1 <= n_orb <= 31):
+        raise ValueError(f"n_orb must lie in [1, 31], got {n_orb}")
     if not (0 <= n_alpha <= n_orb and 0 <= n_beta <= n_orb):
         raise ValueError(f"Invalid occupations ({n_alpha}, {n_beta}) for n_orb={n_orb}")
     return ((1 << n_alpha) - 1) | (((1 << n_beta) - 1) << n_orb)
@@ -673,6 +678,11 @@ class SubspaceVQE:
         self.H_obj_sub: csr_matrix = (
             (self.H_sub + spec.spin_penalty * self.S2_sub).tocsr() if spec.use_spin_penalty else self.H_sub
         )
+        # Pre-shift out constant identity_coeff (~ -538 Ha) BEFORE matrix-vector products so
+        # objective, ideal evaluation, and adjoint gradients avoid ~500x float64 diagonal cancellation.
+        eye_sub = sp_eye(len(self.sub_basis), format="csr", dtype=np.float64)
+        self._H_shifted: csr_matrix = (self.H_sub - self.identity_coeff * eye_sub).tocsr()
+        self._H_obj_shifted: csr_matrix = (self.H_obj_sub - self.identity_coeff * eye_sub).tocsr()
         hf_z = hf_bitstring_index(n_orb, n_occ, n_occ)
         self.hf_sub_idx = int(np.searchsorted(self.sub_basis, hf_z))
         if self.hf_sub_idx >= len(self.sub_basis) or int(self.sub_basis[self.hf_sub_idx]) != hf_z:
@@ -745,12 +755,13 @@ class SubspaceVQE:
 
     def evaluate_ideal(self, theta: Sequence[float]) -> dict[str, float]:
         psi = self.statevector(theta)
-        energy = float(np.dot(psi, self.H_sub @ psi))
+        energy = float(np.dot(psi, self._H_shifted @ psi)) + self.identity_coeff
         s2 = float(np.dot(psi, self.S2_sub @ psi))
         obj = energy + (self.spec.spin_penalty * s2 if self.spec.use_spin_penalty else 0.0)
         return {"energy_ha": energy, "s_squared": s2, "objective_ha": obj}
 
-    def energy_and_grad(self, theta: Sequence[float]) -> tuple[float, np.ndarray]:
+    def shifted_energy_and_grad(self, theta: Sequence[float]) -> tuple[float, np.ndarray]:
+        """Exact shifted objective (<psi|H_obj - c_I I|psi>) and adjoint gradient without -538 Ha cancellation."""
         states: list[np.ndarray] = [self.psi_init]
         psi = self.psi_init
         for val, ops in zip(theta, self._group_ops):
@@ -759,8 +770,8 @@ class SubspaceVQE:
                 psi = self._apply_op(psi, ia, ib, sgn, sc * th)
                 states.append(psi)
 
-        Hpsi = self.H_obj_sub @ psi
-        val_obj = float(np.dot(psi, Hpsi))
+        Hpsi = self._H_obj_shifted @ psi
+        val_shifted = float(np.dot(psi, Hpsi))
         lam = 2.0 * Hpsi
         grad = np.zeros(self.spec.n_params, dtype=np.float64)
         step = len(states) - 1
@@ -777,20 +788,20 @@ class SubspaceVQE:
                     lam = self._apply_op(lam, ia, ib, sgn, -sc * th)
                 step -= 1
             grad[p_idx] = g_acc
-        return val_obj, grad
+        return val_shifted, grad
+
+    def energy_and_grad(self, theta: Sequence[float]) -> tuple[float, np.ndarray]:
+        val_shifted, grad = self.shifted_energy_and_grad(theta)
+        return val_shifted + self.identity_coeff, grad
 
     def optimize_ideal(self, theta0: np.ndarray, maxiter: int = 600) -> dict[str, Any]:
         t_wall0 = time.perf_counter()
         t_cpu0 = time.process_time()
 
-        # Subtract constant identity_coeff (~ -538 Ha) so L-BFGS-B's relative ftol stopping test
-        # scales against correlation energy (~0.2 Ha) instead of stalling on nuclear/core offset.
-        def _shifted_obj(x: np.ndarray) -> tuple[float, np.ndarray]:
-            val, grad = self.energy_and_grad(x)
-            return val - self.identity_coeff, grad
-
+        # Optimize pre-shifted objective directly so L-BFGS-B line searches do not suffer
+        # float64 cancellation from the ~ -538 Ha nuclear/core energy offset at ftol=1e-13.
         res = minimize(
-            _shifted_obj,
+            self.shifted_energy_and_grad,
             np.asarray(theta0, dtype=np.float64),
             method="L-BFGS-B",
             jac=True,
