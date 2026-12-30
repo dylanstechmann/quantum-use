@@ -148,7 +148,9 @@ def _unwrap_code(text: str) -> str:
 
 
 def _strip_md_links(text: str) -> str:
-    return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    """Render inline Markdown as plain text: drop link targets, code backticks, and bold markers."""
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    return plain.replace("`", "").replace("**", "")
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -238,7 +240,7 @@ def _parse_experiment_report(root: Path, report_path: Path) -> dict[str, Any]:
         raise ExplorerBuildError(f"failed to parse {relative}: {parse_issues[0]}")
 
     title_match = _HEADING_H1_RE.search(text)
-    title = title_match.group(1).strip() if title_match else report_path.stem
+    title = _strip_md_links(title_match.group(1).strip()) if title_match else report_path.stem
 
     def fval(name: str) -> str:
         field = report.fields.get(name)
@@ -430,11 +432,11 @@ def _extract_protocol_rules(root: Path) -> dict[str, Any]:
         sections = _extract_h2_sections(_read_text(readme_path, "README.md"))
         for line in sections.get("Ground rules", "").splitlines():
             if line.strip().startswith("- "):
-                ground_rules.append(_normalize(line.strip()[2:]))
+                ground_rules.append(_strip_md_links(_normalize(line.strip()[2:])))
         for line in sections.get("Verdicts", "").splitlines():
             m = re.match(r"^\s*-\s+`([^`]+)`\s*[—-]\s*(.+)$", line)
             if m:
-                verdicts.append({"token": m.group(1).strip(), "description": _normalize(m.group(2))})
+                verdicts.append({"token": m.group(1).strip(), "description": _strip_md_links(_normalize(m.group(2)))})
     return {"ground_rules": ground_rules, "verdicts": verdicts}
 
 
@@ -863,11 +865,11 @@ _CSS = r"""
   --border: #dcd6c8;
   --border-strong: #bfb7a4;
 
-  --teal: #0d7a5f;
+  --teal: #0b6b53;
   --teal-soft: rgba(13, 122, 95, 0.11);
   --sky: #0369a1;
   --sky-soft: rgba(3, 105, 161, 0.12);
-  --amber: #9a5b04;
+  --amber: #8a4f03;
   --amber-soft: rgba(180, 83, 9, 0.13);
   --rose: #b83227;
   --rose-soft: rgba(184, 50, 39, 0.12);
@@ -1530,8 +1532,8 @@ tr:last-child td { border-bottom: 0; }
 .chart-box svg {
   display: block;
   width: 100%;
+  min-width: 600px;
   height: auto;
-  max-width: 100%;
 }
 
 .legend {
@@ -2082,7 +2084,7 @@ _JS = r"""
       return;
     }
 
-    const W = 760, H = 310, padL = 62, padR = 26, padT = 24, padB = 46;
+    const W = 760, H = 310, padL = 62, padR = 30, padT = 24, padB = 46;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Robotics QAOA vs Classical Scaling Chart" });
 
@@ -2172,7 +2174,7 @@ _JS = r"""
     }
 
     const xMin = xVals[0], xMax = xVals[xVals.length - 1];
-    function xPos(x) { return padL + ((x - xMin) / Math.max(1, xMax - xMin)) * plotW; }
+    function xPos(x) { return padL + ((x - xMin + 0.5) / (xMax - xMin + 1)) * plotW; }
 
     let yMinLog = 0, yMaxLog = 1;
     if (useLog) {
@@ -2211,14 +2213,14 @@ _JS = r"""
     if (thresholdY !== null) {
       const ty = yPos(thresholdY);
       svg.appendChild(svgEl("line", { x1: padL, y1: ty, x2: W - padR, y2: ty, stroke: "var(--teal)", "stroke-width": 1.8, "stroke-dasharray": "6,4" }));
-      svg.appendChild(svgEl("text", { x: W - padR - 4, y: ty - 6, "text-anchor": "end", fill: "var(--teal)", "font-size": 11, "font-weight": 700, "font-family": "var(--font-mono)" }, "Threshold <= 0.50"));
+      svg.appendChild(svgEl("text", { x: padL + 6, y: ty - 6, "text-anchor": "start", fill: "var(--teal)", "font-size": 11, "font-weight": 700, "font-family": "var(--font-mono)" }, "Threshold <= 0.50"));
     }
 
     // Parity 1.0 line for ratio charts
     if (!useLog && yMax >= 1.0) {
       const oy = yPos(1.0);
       svg.appendChild(svgEl("line", { x1: padL, y1: oy, x2: W - padR, y2: oy, stroke: "var(--border-strong)", "stroke-width": 1.2, "stroke-dasharray": "3,3" }));
-      svg.appendChild(svgEl("text", { x: W - padR - 4, y: oy - 5, "text-anchor": "end", fill: "var(--muted)", "font-size": 10, "font-family": "var(--font-mono)" }, "1.0x parity"));
+      svg.appendChild(svgEl("text", { x: padL + 6, y: oy - 5, "text-anchor": "start", fill: "var(--muted)", "font-size": 10, "font-family": "var(--font-mono)" }, "1.0x parity"));
     }
 
     // Series paths & points
@@ -2233,8 +2235,11 @@ _JS = r"""
           svgEl("title", null, s.name + " at n=" + p.x + ": " + p.y)
         ));
         if (!useLog) {
-          const dy = s.dash ? 15 : -9;
-          svg.appendChild(svgEl("text", { x: cx, y: cy + dy, "text-anchor": "middle", fill: s.dash ? "var(--muted)" : "var(--fg)", "font-size": 10, "font-family": "var(--font-mono)" }, p.y.toFixed(2)));
+          if (s.dash) {
+            svg.appendChild(svgEl("text", { x: cx + 8, y: cy + 4, "text-anchor": "start", fill: "var(--muted)", "font-size": 10, "font-family": "var(--font-mono)" }, p.y.toFixed(2)));
+          } else {
+            svg.appendChild(svgEl("text", { x: cx, y: cy - 9, "text-anchor": "middle", fill: "var(--fg)", "font-size": 10, "font-family": "var(--font-mono)" }, p.y.toFixed(2)));
+          }
         }
       }
       legHost.appendChild(el("span", { class: "legend-item" }, [
@@ -2260,13 +2265,13 @@ _JS = r"""
     const withRo = rows.filter(function (r) { return r.prepare === roboticsState.includePrep && r.readout_error === 0.001; });
     const noRo = rows.filter(function (r) { return r.prepare === roboticsState.includePrep && r.readout_error === 0.0; });
 
-    const W = 720, H = 270, padL = 56, padR = 26, padT = 22, padB = 44;
+    const W = 720, H = 270, padL = 56, padR = 30, padT = 22, padB = 44;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "EXP-003 Full-Qubit Gate Noise Decay" });
 
     const xRates = [0, 0.0001, 0.0003, 0.0008, 0.002];
     const xLabels = ["0", "1e-4", "3e-4", "8e-4", "2e-3"];
-    function xPos(idx) { return padL + (idx / (xRates.length - 1)) * plotW; }
+    function xPos(idx) { return padL + ((idx + 0.5) / xRates.length) * plotW; }
     function yPos(pct) { return padT + plotH - (pct / 100.0) * plotH; }
 
     for (const tv of [0, 25, 50, 75, 100]) {
@@ -2523,12 +2528,12 @@ _JS = r"""
       return { name: c.label, color: c.color, pts: pts };
     });
 
-    const W = 720, H = 275, padL = 68, padR = 26, padT = 24, padB = 42;
+    const W = 720, H = 275, padL = 68, padR = 30, padT = 24, padB = 42;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "EXP-004 Gate Noise Sweep" });
     const yMaxLin = Math.max(100, Math.ceil(Math.max.apply(null, allY) / 50) * 50);
     const logMin = -1, logMax = Math.max(2, Math.ceil(Math.log10(Math.max.apply(null, allY.concat([100])))));
-    function xPos(i) { return padL + (i / (rates.length - 1)) * plotW; }
+    function xPos(i) { return padL + ((i + 0.5) / rates.length) * plotW; }
     function yPos(v) {
       if (chemState.sweepLog) {
         const lv = Math.log10(Math.max(0.1, v));
@@ -3062,7 +3067,7 @@ def render_explorer_html(root: Path | None = None) -> str:
           <div id="roboticsScalingNote" class="callout callout-rose"></div>
         </div>
 
-        <div class="split-grid">
+        <div>
           <div class="card">
             <div class="card-head">
               <div>
