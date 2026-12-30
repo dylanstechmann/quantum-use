@@ -1512,6 +1512,289 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertTrue(stub_proc.terminated)
         self.assertTrue(stub_proc.killed)
 
+    def test_frozen_results_receipt_provenance_replay_and_report_sync(self) -> None:
+        results_path = EXP_DIR / "results.json"
+        report_path = REPO_ROOT / "experiments" / "EXP-004.md"
+        expected_results_sha256 = "9da70c77d35c4b38ffcf54f2e98b1302c945fbe8e79c65198bfaa9f6af4f1170"
+
+        self.assertFalse(results_path.is_symlink())
+        self.assertTrue(results_path.is_file())
+        raw = results_path.read_bytes()
+        self.assertEqual(runner.sha256_bytes(raw), expected_results_sha256)
+
+        receipt = runner.load_strict_json_text(raw.decode("utf-8"))
+        # Verify canonical serializer reproduces the exact committed results.json bytes.
+        self.assertEqual(runner.render_results_json_bytes(receipt), raw)
+        report_text = report_path.read_text(encoding="utf-8")
+
+        # 1. Verify clean-tree provenance, load/CPU metadata, and all 6 SOURCE_FILES hashes.
+        prov = receipt["provenance"]
+        self.assertEqual(receipt["stage"], "tier1_vqe_qpe")
+        self.assertIs(prov["git_uncommitted_changes"], False)
+        self.assertEqual(prov["git_commit"], "a4566a924c12c28d039fd0ff26f57823506fe0ac")
+        self.assertEqual(prov["tier0_receipt_sha256"], runner.TIER0_RECEIPT_SHA256)
+        self.assertIsInstance(prov["cpu_count"], int)
+        self.assertIn(expected_results_sha256, report_text)
+        self.assertIn(prov["git_commit"], report_text)
+        for filename in runner.SOURCE_FILES:
+            on_disk_sha = runner.sha256_file(EXP_DIR / filename)
+            self.assertEqual(prov["source_sha256"][filename], on_disk_sha, filename)
+            self.assertIn(on_disk_sha, report_text)
+
+        # 2. Deterministic re-scoring AND live --score-only CLI verification (plus tampered-scoring exit 1).
+        rescored = metrics.score_exp004(receipt, self.tier0)
+        self.assertEqual(rescored, receipt["scoring"])
+        self.assertEqual(rescored["verdict"], "worked-no-advantage")
+        self.assertEqual(rescored["project_decision"], "defer")
+        self.assertTrue(rescored["operational_gates"]["wall_time_bound_pass"])
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            rc = runner.main(["--score-only", str(results_path)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(runner.load_strict_json_text(out_buf.getvalue()), receipt["scoring"])
+        self.assertIn("embedded_scoring_match=True", err_buf.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tampered = dict(receipt)
+            tampered["scoring"] = {**receipt["scoring"], "project_decision": "continue research"}
+            tpath = Path(tmp) / "tampered.json"
+            tpath.write_text(json.dumps(tampered, allow_nan=False), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_t = runner.main(["--score-only", str(tpath)])
+            self.assertEqual(rc_t, 1)
+
+        # 3. Verify all 27 circuit_stats and all 9 qpe_resources entries deterministically.
+        for aname in ansatz.ANSATZ_NAMES:
+            for ncas in runner.ACTIVE_SPACES:
+                ck = f"cas{ncas}"
+                for g in runner.GEOMETRIES:
+                    sp = ansatz.build_ansatz(aname, self.jw_map[(g, ncas)], ncas // 2)
+                    rec_cs = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"][g]["circuit_stats"]
+                    self.assertEqual(
+                        rec_cs,
+                        {
+                            "n_qubits": sp.n_qubits,
+                            "n_params": sp.n_params,
+                            "n_1q_gates": sp.n_1q_gates,
+                            "n_2q_gates": sp.n_2q_gates,
+                            "cx_depth": sp.cx_depth,
+                        },
+                    )
+        for ncas in runner.ACTIVE_SPACES:
+            ck = f"cas{ncas}"
+            for g in runner.GEOMETRIES:
+                fci_info = self.tier0["geometries"][g]["active_spaces"][ck]["fci"]
+                expected_qpe = metrics.estimate_qpe_resources(self.jw_map[(g, ncas)], fci_info)
+                self.assertEqual(receipt["qpe_resources"][ck][g], expected_qpe)
+
+        # 4. Replay ideal tasks/evals (8q, 12q Strang 2-UCCGSD, 16q C1 singlet QNP-HEA), exact DM & CRN
+        # _run_noisy_seed_task wiring (f10 cas4 + f10 cas6), and DM/trajectory noise sweeps across 8q/12q/16q.
+        ucc_id_seed0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f05"]["ideal"]["seeds"][0]
+        rep_id_task = runner._run_ideal_seed_task(("f05", 4, "uccsd", 0, self.jw_map[("f05", 4)]))
+        self.assertAlmostEqual(rep_id_task["energy_ha"], float(ucc_id_seed0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_id_task["s_squared"], float(ucc_id_seed0["s_squared"]), places=11)
+        self.assertEqual(rep_id_task["converged"], ucc_id_seed0["converged"])
+        self.assertEqual(rep_id_task["qwc"]["n_qwc_shots"], int(ucc_id_seed0["qwc"]["n_qwc_shots"]))
+
+        gsd_seed0 = receipt["ansatze"]["uccgsd2"]["active_spaces"]["cas4"]["geometries"]["f05"]["ideal"]["seeds"][0]
+        gsd_vqe = ansatz.SubspaceVQE(ansatz.build_uccgsd2(self.jw_map[("f05", 4)], 2), self.jw_map[("f05", 4)])
+        rep_id = gsd_vqe.evaluate_ideal(gsd_seed0["theta"])
+        self.assertAlmostEqual(rep_id["energy_ha"], float(gsd_seed0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_id["s_squared"], float(gsd_seed0["s_squared"]), places=11)
+        rep_qwc_id = metrics.compute_qwc_shots_pure(
+            gsd_vqe.full_statevector(gsd_seed0["theta"]), self.jw_map[("f05", 4)], p_ro=0.0
+        )
+        self.assertEqual(rep_qwc_id["n_qwc_shots"], int(gsd_seed0["qwc"]["n_qwc_shots"]))
+
+        # Replay 12-qubit f10 cas6 2-UCCGSD ideal seed 0 (exercises 16 3-primitive Strang GDab groups).
+        c6_gsd_s0 = receipt["ansatze"]["uccgsd2"]["active_spaces"]["cas6"]["geometries"]["f10"]["ideal"]["seeds"][0]
+        c6_jw = self.jw_map[("f10", 6)]
+        c6_gsd_vqe = ansatz.SubspaceVQE(ansatz.build_uccgsd2(c6_jw, 3), c6_jw)
+        rep_c6_gsd = c6_gsd_vqe.evaluate_ideal(c6_gsd_s0["theta"])
+        self.assertAlmostEqual(rep_c6_gsd["energy_ha"], float(c6_gsd_s0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_c6_gsd["s_squared"], float(c6_gsd_s0["s_squared"]), places=11)
+
+        # Replay 16-qubit (dim=65536, 4,900-det non-Ag C1 singlet) f00 cas8 QNP-HEA ideal seed 0 + QWC shots.
+        c8_qnp_s0 = receipt["ansatze"]["qnp_hea"]["active_spaces"]["cas8"]["geometries"]["f00"]["ideal"]["seeds"][0]
+        c8_f00_jw = self.jw_map[("f00", 8)]
+        c8_qnp_vqe = ansatz.SubspaceVQE(ansatz.build_qnp_hea(c8_f00_jw, 4), c8_f00_jw)
+        rep_c8_qnp = c8_qnp_vqe.evaluate_ideal(c8_qnp_s0["theta"])
+        self.assertAlmostEqual(rep_c8_qnp["energy_ha"], float(c8_qnp_s0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_c8_qnp["s_squared"], float(c8_qnp_s0["s_squared"]), places=11)
+        rep_c8_qwc = metrics.compute_qwc_shots_pure(
+            c8_qnp_vqe.full_statevector(c8_qnp_s0["theta"]), c8_f00_jw, p_ro=0.0
+        )
+        self.assertEqual(rep_c8_qwc["n_qwc_shots"], int(c8_qnp_s0["qwc"]["n_qwc_shots"]))
+
+        # Replay exact DM evaluations on f00 cas4 (UCCSD & QNP-HEA).
+        for aname_dm in ("uccsd", "qnp_hea"):
+            dm_seed0 = receipt["ansatze"][aname_dm]["active_spaces"]["cas4"]["geometries"]["f00"]["primary_noisy"]["seeds"][0]
+            dm_eng = noise.ExactDensityMatrixEngine(
+                ansatz.build_ansatz(aname_dm, self.jw_map[("f00", 4)], 2), self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO
+            )
+            rep_dm, rho_dm = dm_eng.evaluate_noisy(dm_seed0["theta"], p_2q=noise.PRIMARY_P2Q)
+            self.assertAlmostEqual(rep_dm["energy_rem_ha"], float(dm_seed0["energy_ha"]), places=11)
+            self.assertAlmostEqual(rep_dm["energy_raw_ha"], float(dm_seed0["energy_raw_ha"]), places=11)
+            self.assertAlmostEqual(rep_dm["s_squared"], float(dm_seed0["s_squared"]), places=11)
+            self.assertAlmostEqual(rep_dm["objective_ha"], float(dm_seed0["objective_ha"]), places=11)
+            rep_qwc_dm = metrics.compute_qwc_shots_dm(rho_dm, self.jw_map[("f00", 4)], p_ro=noise.PRIMARY_P_RO)
+            self.assertEqual(rep_qwc_dm["n_qwc_shots"], int(dm_seed0["qwc"]["n_qwc_shots"]))
+
+        # End-to-end _run_noisy_seed_task replays for BOTH DM (f10 cas4 UCCSD) and CRN+CSR+QWC (f10 cas6 UCCSD).
+        f10_c4_noisy0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f10"]["primary_noisy"]["seeds"][0]
+        rep_dm_task = runner._run_noisy_seed_task(("f10", 4, "uccsd", 0, self.jw_map[("f10", 4)]))
+        self.assertEqual(rep_dm_task["engine"], "exact_density_matrix")
+        self.assertEqual(rep_dm_task["converged"], f10_c4_noisy0["converged"])
+        self.assertAlmostEqual(rep_dm_task["energy_ha"], float(f10_c4_noisy0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_dm_task["energy_raw_ha"], float(f10_c4_noisy0["energy_raw_ha"]), places=11)
+        self.assertAlmostEqual(rep_dm_task["s_squared"], float(f10_c4_noisy0["s_squared"]), places=11)
+        self.assertEqual(rep_dm_task["qwc"]["n_qwc_shots"], int(f10_c4_noisy0["qwc"]["n_qwc_shots"]))
+
+        c6_seed0 = receipt["ansatze"]["uccsd"]["active_spaces"]["cas6"]["geometries"]["f10"]["primary_noisy"]["seeds"][0]
+        try:
+            rep_c6_task = runner._run_noisy_seed_task(("f10", 6, "uccsd", 0, c6_jw))
+        finally:
+            runner._WORKER_CSR_CACHE.clear()
+        self.assertEqual(rep_c6_task["engine"], "rao_blackwell_trajectories")
+        self.assertEqual(rep_c6_task["converged"], c6_seed0["converged"])
+        self.assertAlmostEqual(rep_c6_task["energy_ha"], float(c6_seed0["energy_ha"]), places=11)
+        self.assertAlmostEqual(rep_c6_task["energy_se_ha"], float(c6_seed0["energy_se_ha"]), places=11)
+        self.assertAlmostEqual(rep_c6_task["energy_raw_ha"], float(c6_seed0["energy_raw_ha"]), places=11)
+        self.assertAlmostEqual(rep_c6_task["s_squared"], float(c6_seed0["s_squared"]), places=11)
+        self.assertEqual(rep_c6_task["qwc"]["n_qwc_shots"], int(c6_seed0["qwc"]["n_qwc_shots"]))
+        self.assertAlmostEqual(rep_c6_task["qwc"]["n_qwc_shots_se"], float(c6_seed0["qwc"]["n_qwc_shots_se"]), places=6)
+
+        # Replay DM (f00 cas4) and trajectory (f10 cas6 & 16-qubit f10 cas8) noise-sweep points.
+        f00_ucc_geoms = receipt["ansatze"]["uccsd"]["active_spaces"]["cas4"]["geometries"]["f00"]
+        best_id = min(f00_ucc_geoms["ideal"]["seeds"], key=lambda s: float(s["objective_ha"]))
+        sw_item = runner._run_noise_sweep_point_task(
+            ("f00", 4, "uccsd", 1, 1e-4, best_id["theta"], self.jw_map[("f00", 4)])
+        )
+        rec_sw = f00_ucc_geoms["noise_sweep"][1]
+        self.assertAlmostEqual(sw_item["point"]["energy_rem_p_ro_1e3_ha"], float(rec_sw["energy_rem_p_ro_1e3_ha"]), places=11)
+        self.assertAlmostEqual(sw_item["point"]["energy_raw_p_ro_1e3_ha"], float(rec_sw["energy_raw_p_ro_1e3_ha"]), places=11)
+
+        f10_c6_geoms = receipt["ansatze"]["uccsd"]["active_spaces"]["cas6"]["geometries"]["f10"]
+        best_id_c6 = min(f10_c6_geoms["ideal"]["seeds"], key=lambda s: float(s["objective_ha"]))
+        f10_c8_geoms = receipt["ansatze"]["uccsd"]["active_spaces"]["cas8"]["geometries"]["f10"]
+        best_id_c8 = min(f10_c8_geoms["ideal"]["seeds"], key=lambda s: float(s["objective_ha"]))
+        try:
+            sw_c6_item = runner._run_noise_sweep_point_task(
+                ("f10", 6, "uccsd", 1, 1e-4, best_id_c6["theta"], c6_jw)
+            )
+            sw_c8_item = runner._run_noise_sweep_point_task(
+                ("f10", 8, "uccsd", 1, 1e-4, best_id_c8["theta"], self.jw_map[("f10", 8)])
+            )
+        finally:
+            runner._WORKER_CSR_CACHE.clear()
+        rec_sw_c6 = f10_c6_geoms["noise_sweep"][1]
+        self.assertAlmostEqual(
+            sw_c6_item["point"]["energy_rem_p_ro_1e3_ha"], float(rec_sw_c6["energy_rem_p_ro_1e3_ha"]), places=11
+        )
+        self.assertAlmostEqual(
+            sw_c6_item["point"]["energy_raw_p_ro_1e3_ha"], float(rec_sw_c6["energy_raw_p_ro_1e3_ha"]), places=11
+        )
+        self.assertAlmostEqual(
+            sw_c6_item["point"]["energy_p_ro_0_se_ha"], float(rec_sw_c6["energy_p_ro_0_se_ha"]), places=11
+        )
+        rec_sw_c8 = f10_c8_geoms["noise_sweep"][1]
+        self.assertEqual(sw_c8_item["point"]["n_error_trajectories"], noise.TRAJECTORY_EVAL_CAS8)
+        self.assertAlmostEqual(
+            sw_c8_item["point"]["energy_rem_p_ro_1e3_ha"], float(rec_sw_c8["energy_rem_p_ro_1e3_ha"]), places=11
+        )
+        self.assertAlmostEqual(
+            sw_c8_item["point"]["energy_raw_p_ro_1e3_ha"], float(rec_sw_c8["energy_raw_p_ro_1e3_ha"]), places=11
+        )
+        self.assertAlmostEqual(
+            sw_c8_item["point"]["energy_p_ro_0_se_ha"], float(rec_sw_c8["energy_p_ro_0_se_ha"]), places=11
+        )
+
+        # 5. Verify EXP-004.md sync: Verdict, Project decision, VQE table, noise-sweep table, QPE table, and timings.
+        self.assertIn(f"- **Verdict:** {rescored['verdict']}", report_text)
+        self.assertIn(f"- **Project decision:** {rescored['project_decision']}", report_text)
+
+        def _fmt(v: float, comma: bool = False) -> str:
+            if abs(v) < 0.005:
+                return "0.00"
+            return f"{v:+,.2f}" if comma else f"{v:+.2f}"
+
+        sc = receipt["scoring"]["ansatze"]
+        labels = {"uccsd": "UCCSD", "uccgsd2": "2-UCCGSD", "qnp_hea": "QNP-HEA"}
+        for aname in ansatz.ANSATZ_NAMES:
+            sym = receipt["ansatze"][aname]["target_symmetry"]
+            for ck in ("cas4", "cas6", "cas8"):
+                geoms_data = receipt["ansatze"][aname]["active_spaces"][ck]["geometries"]
+                cx_vals = [int(geoms_data[g]["circuit_stats"]["n_2q_gates"]) for g in runner.GEOMETRIES]
+                cx_str = f"{cx_vals[0]:,}" if min(cx_vals) == max(cx_vals) else f"{min(cx_vals):,}–{max(cx_vals):,}"
+                sid = sc[aname]["active_spaces"][ck]["ideal"]
+                sno = sc[aname]["active_spaces"][ck]["primary_noisy"]
+                id_errs = " / ".join(_fmt(sid["per_geometry"][g]["mean_error_mha"]) for g in runner.GEOMETRIES)
+                no_errs = " / ".join(_fmt(sno["per_geometry"][g]["mean_error_mha"], comma=True) for g in runner.GEOMETRIES)
+                max_se = max(sno["per_geometry"][g]["max_energy_se_mha"] for g in runner.GEOMETRIES)
+                max_s2 = max(sno["per_geometry"][g]["max_abs_s_squared"] for g in runner.GEOMETRIES)
+                max_qwc = max(sno["per_geometry"][g]["max_qwc_shots"] for g in runner.GEOMETRIES)
+                vqe_row = (
+                    f"| `{labels[aname]}` `{ck}` | {cx_str} | {id_errs} | "
+                    f"{_fmt(sid['delta_e_error_mha'])} | {'Yes' if sid['passed'] else 'No'} | "
+                    f"{no_errs} | {max_se:.2f} | {max_s2:.4f} | {max_qwc:,} | "
+                    f"{'Yes' if sno['passed'] else 'No'} |"
+                )
+                self.assertIn(vqe_row, report_text)
+
+                ro_biases = []
+                p_errs: dict[float, list[float]] = {1e-4: [], 3e-4: [], 1e-3: []}
+                for g in runner.GEOMETRIES:
+                    fci_g = self.tier0["geometries"][g]["active_spaces"][ck]["fci"]
+                    ref_g = float(fci_g["d2h_ag_singlet_energy_ha"] if sym == "d2h_ag" else fci_g["energy_ha"])
+                    sw = geoms_data[g]["noise_sweep"]
+                    ro_biases.append(float(sw[0]["readout_bias_mha"]))
+                    for pt in sw[1:]:
+                        p_errs[float(pt["p_2q"])].append((float(pt["energy_rem_p_ro_1e3_ha"]) - ref_g) * 1000.0)
+                sw_row = (
+                    f"| `{labels[aname]}` `{ck}` | {min(ro_biases):+.2f} to {max(ro_biases):+.2f} | "
+                    + " | ".join(
+                        f"{min(p_errs[p]):+,.2f} to {max(p_errs[p]):+,.2f}" for p in (1e-4, 3e-4, 1e-3)
+                    )
+                    + " |"
+                )
+                self.assertIn(sw_row, report_text)
+
+        # Verify all 3 analytical QPE table rows in EXP-004.md.
+        def _fmt_sci(v: int) -> str:
+            s = f"{v:.2e}"
+            return s.replace("e+0", "e").replace("e+", "e")
+
+        for ck, nq in (("cas4", 8), ("cas6", 12), ("cas8", 16)):
+            qs = [receipt["qpe_resources"][ck][g] for g in runner.GEOMETRIES]
+            ls = [int(q["num_non_identity_terms"]) for q in qs]
+            l_str = str(ls[0]) if min(ls) == max(ls) else f"{min(ls)}–{max(ls)}"
+            lams = [float(q["one_norm_non_identity_ha"]) for q in qs]
+            ws = [int(q["walk_operator_queries"]) for q in qs]
+            lqs = [int(q["logical_qubits_pauli_lcu"]) for q in qs]
+            lq_str = str(lqs[0]) if min(lqs) == max(lqs) else f"{min(lqs)}–{max(lqs)}"
+            tofs = [int(q["total_toffoli_pauli_lcu_upper"]) for q in qs]
+            ts = [int(q["total_t_gates_pauli_lcu_upper"]) for q in qs]
+            r_ag = [float(q["hf_repetition_factor_d2h_ag"]) for q in qs]
+            r_c1 = [q["hf_repetition_factor_c1"] for q in qs]
+            c1_vals = [float(x) for x in r_c1 if x is not None]
+            c1_str = f"{min(c1_vals):.2f}–{max(c1_vals):.2f}" + (" (`f00`: zero overlap)" if None in r_c1 else "")
+            qpe_row = (
+                f"| `{ck}` (`f00/f05/f10`, {nq}q) | {l_str} | {min(lams):.2f}–{max(lams):.2f} | "
+                f"{min(ws):,}–{max(ws):,} | {lq_str} | {_fmt_sci(min(tofs))}–{_fmt_sci(max(tofs))} | "
+                f"{_fmt_sci(min(ts))}–{_fmt_sci(max(ts))} | {min(r_ag):.2f}–{max(r_ag):.2f} / {c1_str} |"
+            )
+            self.assertIn(qpe_row, report_text)
+
+        # Verify operational wall-clock and CPU totals appear in EXP-004.md.
+        op = receipt["operational"]
+        for g in runner.GEOMETRIES:
+            self.assertIn(f"{op['per_geometry_wall_time_s'][g]:,.2f} s", report_text)
+            self.assertIn(f"{op['per_geometry_worker_cpu_time_s'][g]:,.2f} s", report_text)
+        self.assertIn(f"{op['total_wall_time_s']:,.2f} s", report_text)
+        self.assertIn(f"{op['total_cpu_time_s']:,.2f} s", report_text)
+
 
 if __name__ == "__main__":
     unittest.main()
