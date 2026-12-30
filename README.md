@@ -4,6 +4,23 @@ A small evidence ledger for quantum-computing experiments across personal projec
 
 This is an AI-assisted hobby and learning project. Each report should identify agent-assisted work and any human review accurately. Literature reviews and discussions are useful context, but they are not hardware or simulator experiments.
 
+## Live Explorer
+
+An interactive, single-file offline HTML explorer is generated deterministically at [`docs/index.html`](docs/index.html) by `scripts/build_explorer.py` (Python 3.10+ standard library only, zero external CDN or network requests, strict Content Security Policy, adaptive light/dark theme toggle, and keyboard-accessible tabs):
+
+- **GitHub Pages:** [https://dylanstechmann.github.io/quantum-use/](https://dylanstechmann.github.io/quantum-use/) *(deployed from `docs/` via `.github/workflows/pages.yml` on pushes to `main` and manual `workflow_dispatch` once merged to `main` and GitHub Pages is enabled)*
+- **What you can inspect interactively:**
+  - **Experiment Matrix (`EXP-001`..`EXP-004`):** filterable by domain, execution type, verdict, and project decision, with expandable full-record inspection, `CANDIDATES.md`, and the compute-tier escalation ladder
+  - **Robotics QAOA vs. Classical Scaling (`EXP-001`..`EXP-003`):** interactive SVG scaling plots comparing stricter-accounting candidate ratios against restarted local search and tabu search (`n = 4..10`), plus full-qubit gate/readout noise decay curves (`n = 3, 4`)
+  - **`[Cu2O2]2+` VQE & QPE (`EXP-004`):** interactive ideal vs. primary-noisy (`p_2q = 1e-4`, REM) chemical-accuracy comparison across 9 frozen active-space Hamiltonians (`8–16` qubits), gate-noise sweeps, full-Hilbert QWC shot caps, and analytical Pauli-LCU QPE resource scaling
+  - **Preregistration, Reviews & Provenance:** preregistered rules/kill switches, portfolio bottleneck inventories, searchable frozen SHA-256 hash registry, and zero-backend browser JSON/CSV exports
+- **Verify or preview locally:**
+
+```sh
+python3 scripts/build_explorer.py --check
+python3 -m http.server --directory docs 8000
+```
+
 ## Ground rules
 
 - A successful QPU submission is evidence that the program ran; it is not evidence of project value.
