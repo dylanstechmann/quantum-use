@@ -277,6 +277,8 @@ class DenseQWCEnsembleAccumulator:
         self.n_qubits = int(jw_obj["n_qubits"])
         self.dim = 1 << self.n_qubits
         self.p_ro = float(p_ro)
+        if isinstance(n_traj, bool) or not isinstance(n_traj, int) or n_traj < 0:
+            raise ValueError(f"n_traj must be a non-negative int, got {n_traj!r}")
         self.n_traj = int(n_traj)
         self.groups = partition_qwc_groups(jw_obj["terms"], self.n_qubits)
         self.required = _collect_required_masks(self.groups)
@@ -349,9 +351,9 @@ class DenseQWCEnsembleAccumulator:
             raise ValueError(
                 f"Expected 1D ideal statevector of length {self.dim}, got shape {ideal_arr.shape}"
             )
-        if p_zero_error < 1.0 and self.n_traj > 0 and self.total_count != self.n_traj:
+        if p_zero_error < 1.0 and (self.n_traj == 0 or self.total_count != self.n_traj):
             raise ValueError(
-                f"DenseQWCEnsembleAccumulator expected {self.n_traj} trajectories before finalize(), "
+                f"DenseQWCEnsembleAccumulator expected {self.n_traj} (> 0) trajectories before finalize(), "
                 f"got {self.total_count}"
             )
         if self._fold_vecs:

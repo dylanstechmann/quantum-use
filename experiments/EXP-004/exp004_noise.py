@@ -196,7 +196,11 @@ def build_trajectory_operators(
     cancellation in both expectation values and shifted L-BFGS-B adjoint gradients without
     storing a duplicate shifted objective matrix.
     """
+    if isinstance(n_orb, bool) or not isinstance(n_orb, int) or n_orb < 1:
+        raise ValueError(f"n_orb must be a positive int, got {n_orb!r}")
     n_q = int(jw_obj["n_qubits"])
+    if n_q != 2 * n_orb:
+        raise ValueError(f"Hamiltonian n_qubits={n_q} does not match 2 * n_orb={2 * n_orb}")
     h_terms = jw_obj["terms"]
     h_const = float(h_terms.get("I", 0.0))
     h_no_i = {k: v for k, v in h_terms.items() if k != "I"}
@@ -415,19 +419,28 @@ class ExactDensityMatrixEngine:
     ) -> float:
         """Replay a slice of GateSpecs (one group or one primitive) and backprop lam through it."""
         p_1q = p_2q * ONE_QUBIT_ERROR_RATIO
-        rho = rho_start.copy()
+        specs_list = tuple(gate_specs)
+        last_ry = max((idx for idx, s in enumerate(specs_list) if s[0] == "ry"), default=-1)
+        rho = rho_start.copy() if last_ry >= 0 else None
         gate_trace: list[tuple[ansatz.Gate, float, np.ndarray | None]] = []
-        for spec in gate_specs:
+        for idx, spec in enumerate(specs_list):
             if spec[0] == "ry":
+                if rho is None:
+                    raise RuntimeError("Missing replay density matrix during DM backprop")
                 q = int(spec[1])
                 coeff = float(spec[2])
                 gate: ansatz.Gate = ("ry", q, coeff * theta_val)
                 _apply_1q_gate_dm(rho, gate, self.n_q, adjoint=False)
-                rho_after_u: np.ndarray | None = rho.copy()
-                _depolarize_1q_dm(rho, q, p_1q, self.n_q)
+                if idx < last_ry:
+                    rho_after_u: np.ndarray | None = rho.copy()
+                    _depolarize_1q_dm(rho, q, p_1q, self.n_q)
+                else:
+                    # rho is never read again after the final RY gate in this slice.
+                    rho_after_u = rho
                 gate_trace.append((gate, coeff, rho_after_u))
             else:
-                _apply_noisy_gate_dm(rho, spec, p_2q, self.n_q)
+                if rho is not None and idx < last_ry:
+                    _apply_noisy_gate_dm(rho, spec, p_2q, self.n_q)
                 gate_trace.append((spec, 0.0, None))
 
         g_acc = 0.0
@@ -682,15 +695,33 @@ def apply_primitive_dense(
     psi[ib] = s * sgn * va + c * vb
 
 
-def _primitive_deriv_dot_dense(
+def _primitive_deriv_and_reverse_dense(
+    cur: np.ndarray,
     lam: np.ndarray,
-    psi_after: np.ndarray,
     ia: np.ndarray,
     ib: np.ndarray,
     sgn: float | np.ndarray,
     scale: float,
+    theta_val: float,
 ) -> float:
-    return float(scale * np.sum(lam[ib] * sgn * psi_after[ia] - lam[ia] * sgn * psi_after[ib]))
+    """Fused adjoint derivative and in-place inverse primitive rotation on (cur, lam)."""
+    va_c = cur[ia]
+    vb_c = cur[ib]
+    va_l = lam[ia]
+    vb_l = lam[ib]
+    if isinstance(sgn, float):
+        grad_contrib = float(scale * sgn * (float(np.dot(vb_l, va_c)) - float(np.dot(va_l, vb_c))))
+    else:
+        grad_contrib = float(scale * np.sum(sgn * (vb_l * va_c - va_l * vb_c)))
+    neg_phi = -scale * theta_val
+    c, s = math.cos(neg_phi), math.sin(neg_phi)
+    if abs(s) > 1e-15 or c <= 0.0:
+        s_sgn = s * sgn
+        cur[ia] = c * va_c - s_sgn * vb_c
+        cur[ib] = s_sgn * va_c + c * vb_c
+        lam[ia] = c * va_l - s_sgn * vb_l
+        lam[ib] = s_sgn * va_l + c * vb_l
+    return grad_contrib
 
 
 # --- Zero-Truncated Conditioned Gate-Error Sampler --------------------------------------------
@@ -745,6 +776,8 @@ def sample_fault_table(
     p1 = float(p_2q) * ONE_QUBIT_ERROR_RATIO
     if p_2q <= 0.0 or (n2 == 0 and n1 == 0):
         return 1.0, []
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"count must be a positive int when p_2q > 0, got {count!r}")
 
     log_p0_2 = n2 * math.log1p(-p_2q)
     log_p0_1 = n1 * math.log1p(-p1)
@@ -984,6 +1017,9 @@ class BlockShortcutTrajectoryEngine:
                 ideal_vec,
             )
 
+        if isinstance(n_traj, bool) or not isinstance(n_traj, int) or n_traj < 1:
+            raise ValueError(f"n_traj must be a positive int when p_2q > 0, got {n_traj!r}")
+
         rng = np.random.default_rng(int(seed))
         p0, patterns = sample_fault_table(
             self.two_gate_ids, self.one_gate_ids, self.block_begins, p_2q, n_traj, rng
@@ -1035,6 +1071,8 @@ class BlockShortcutTrajectoryEngine:
         patterns: Sequence[FaultPattern],
     ) -> tuple[float, np.ndarray]:
         """Exact shifted value (<H_obj - _obj_const I>) and reverse-mode adjoint gradient of CRN objective."""
+        if p0 < 1.0 and not patterns:
+            raise ValueError("patterns must be non-empty when p0 < 1.0")
         n_blocks = len(self.blocks)
         needed = {pat.first_block for pat in patterns} if (patterns and p0 < 1.0) else set()
         saved_ideal, ideal_vec = self._forward_ideal_checkpoints(theta, needed)
@@ -1081,12 +1119,9 @@ class BlockShortcutTrajectoryEngine:
                     blk = self.blocks[b_idx]
                     if b_idx not in hit_blocks and blk.primitive is not None and blk.dense_table is not None:
                         ia, ib, sgn = blk.dense_table
-                        grad[blk.param_idx] += _primitive_deriv_dot_dense(
-                            lam, cur, ia, ib, sgn, blk.primitive.scale
+                        grad[blk.param_idx] += _primitive_deriv_and_reverse_dense(
+                            cur, lam, ia, ib, sgn, blk.primitive.scale, float(theta[blk.param_idx])
                         )
-                        neg_phi = -blk.primitive.scale * float(theta[blk.param_idx])
-                        apply_primitive_dense(cur, ia, ib, sgn, neg_phi)
-                        apply_primitive_dense(lam, ia, ib, sgn, neg_phi)
                     else:
                         th = 0.0 if blk.param_idx < 0 else float(theta[blk.param_idx])
                         for offset in range(len(blk.gate_specs) - 1, -1, -1):
@@ -1125,12 +1160,9 @@ class BlockShortcutTrajectoryEngine:
             blk = self.blocks[b_idx]
             if blk.primitive is not None and blk.dense_table is not None:
                 ia, ib, sgn = blk.dense_table
-                grad[blk.param_idx] += _primitive_deriv_dot_dense(
-                    lam_acc, ideal_rev, ia, ib, sgn, blk.primitive.scale
+                grad[blk.param_idx] += _primitive_deriv_and_reverse_dense(
+                    ideal_rev, lam_acc, ia, ib, sgn, blk.primitive.scale, float(theta[blk.param_idx])
                 )
-                neg_phi = -blk.primitive.scale * float(theta[blk.param_idx])
-                apply_primitive_dense(ideal_rev, ia, ib, sgn, neg_phi)
-                apply_primitive_dense(lam_acc, ia, ib, sgn, neg_phi)
             else:
                 for gate in reversed(blk.gate_specs):
                     apply_gate_dense(ideal_rev, gate, self.n_q, adjoint=True)

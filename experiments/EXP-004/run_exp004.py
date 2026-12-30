@@ -32,9 +32,11 @@ import platform
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -81,8 +83,8 @@ SOURCE_FILES = (
     "requirements.txt",
 )
 
-# Per-worker CSR operator cache keyed by (geom, ncas, p_ro, term_fingerprint); evicted on geom change.
-_WORKER_CSR_CACHE: dict[tuple[str, int, float, float, int], noise.TrajectoryOperators] = {}
+# Per-worker CSR operator cache keyed by (geom, ncas, p_ro, terms_sha256); bounded to <=1 entry per (geom, ncas).
+_WORKER_CSR_CACHE: dict[tuple[str, int, float, str], noise.TrajectoryOperators] = {}
 _THETA_INLINE_RE = re.compile(r'("theta": \[)\n([^\]]+?)\n(\s*\])')
 _LINK_FALLBACK_ERRNOS = frozenset(
     {
@@ -200,7 +202,10 @@ def write_new_bytes(path: Path, data: bytes) -> None:
                         except OSError:
                             pass
                     raise
-            os.unlink(tmp_name, dir_fd=dir_fd)
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
             tmp_created = False
         except BaseException:
             if tmp_created:
@@ -341,18 +346,15 @@ def _deterministic_seed(
 def _get_worker_trajectory_ops(
     geom: str, ncas: int, jw_obj: dict[str, Any], p_ro: float = noise.PRIMARY_P_RO
 ) -> noise.TrajectoryOperators:
-    key = (
-        geom,
-        ncas,
-        float(p_ro),
-        float(jw_obj.get("one_norm_non_identity", 0.0)),
-        int(jw_obj.get("num_pauli_terms", len(jw_obj.get("terms", {})))),
-    )
+    terms_digest = hashlib.sha256(
+        json.dumps(jw_obj["terms"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    key = (geom, ncas, float(p_ro), terms_digest)
     cached = _WORKER_CSR_CACHE.get(key)
     if cached is not None:
         return cached
-    # Evict previous geometry entries so worker RAM stays bounded to one geometry.
-    for old_key in [k for k in _WORKER_CSR_CACHE if k[0] != geom]:
+    # Evict prior geometries and any stale entry for the same (geom, ncas) so worker RAM stays bounded.
+    for old_key in [k for k in _WORKER_CSR_CACHE if k[0] != geom or k[1] == ncas]:
         del _WORKER_CSR_CACHE[old_key]
     ops = noise.build_trajectory_operators(jw_obj, ncas, p_ro=p_ro)
     _WORKER_CSR_CACHE[key] = ops
@@ -697,24 +699,35 @@ def _lpt_pair_order() -> tuple[tuple[int, str], ...]:
     return order
 
 
-def _terminate_pool_workers(pool: ProcessPoolExecutor) -> None:
-    """Promptly terminate active child worker processes on interrupt/failure before shutdown."""
-    procs = list(getattr(pool, "_processes", {}).values())
+def _terminate_pool_workers(pool: ProcessPoolExecutor, grace_s: float = 2.0) -> None:
+    """Promptly terminate active child worker processes with a shared grace deadline before shutdown."""
+    raw_procs = getattr(pool, "_processes", None) or {}
+    procs = list(raw_procs.values())
+
+    def _is_alive_safe(proc: Any) -> bool:
+        try:
+            return bool(proc.is_alive())
+        except (OSError, ValueError):
+            return False
+
     for proc in procs:
-        if proc.is_alive():
+        if _is_alive_safe(proc):
             try:
                 proc.terminate()
-            except OSError:
+            except (OSError, ValueError):
                 pass
-    for proc in procs:
-        if proc.is_alive():
-            proc.join(timeout=2.0)
-    for proc in procs:
-        if proc.is_alive():
-            try:
-                proc.kill()
-            except OSError:
-                pass
+    try:
+        # Poll without calling proc.join() directly so _ExecutorManagerThread remains the sole joiner.
+        deadline = time.monotonic() + max(0.0, float(grace_s))
+        while time.monotonic() < deadline and any(_is_alive_safe(p) for p in procs):
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+    finally:
+        for proc in procs:
+            if _is_alive_safe(proc):
+                try:
+                    proc.kill()
+                except (OSError, ValueError):
+                    pass
 
 
 def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
@@ -955,22 +968,39 @@ def run_all(workers: int, output_label: str = "<in-memory>") -> dict[str, Any]:
         finally:
             _WORKER_CSR_CACHE.clear()
     else:
-        pool = ProcessPoolExecutor(max_workers=workers, mp_context=_safe_mp_context())
+        install_sigterm = (
+            hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread()
+        )
+        prev_sigterm = None
+        if install_sigterm:
+
+            def _handle_sigterm(signum: int, _frame: Any) -> None:
+                raise SystemExit(128 + signum)
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
         try:
-            for geom in GEOMETRIES:
-                per_geom_wall_s[geom], per_geom_cpu_s[geom] = _run_geometry(geom, pool)
-                print(
-                    f"[EXP-004 Tier-1] geometry {geom} finished in {per_geom_wall_s[geom]:.2f} s wall "
-                    f"({per_geom_cpu_s[geom]:.2f} s worker CPU)",
-                    file=sys.stderr,
-                    flush=True,
-                )
-        except BaseException:
-            _terminate_pool_workers(pool)
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
-        else:
-            pool.shutdown(wait=True)
+            pool = ProcessPoolExecutor(max_workers=workers, mp_context=_safe_mp_context())
+            try:
+                for geom in GEOMETRIES:
+                    per_geom_wall_s[geom], per_geom_cpu_s[geom] = _run_geometry(geom, pool)
+                    print(
+                        f"[EXP-004 Tier-1] geometry {geom} finished in {per_geom_wall_s[geom]:.2f} s wall "
+                        f"({per_geom_cpu_s[geom]:.2f} s worker CPU)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            except BaseException:
+                try:
+                    _terminate_pool_workers(pool)
+                finally:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
+        finally:
+            if install_sigterm and prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
 
     prov["load_average_at_end"] = _read_loadavg()
     prov["completed_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1044,7 +1074,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--score-only",
         type=Path,
         default=None,
-        help="Re-run preregistered Rules 2-7 scoring on an existing results.json receipt (prints JSON to stdout).",
+        help=(
+            "Re-run preregistered Rules 2-7 scoring on an existing results.json receipt "
+            "(prints scored JSON to stdout and diagnostic summary to stderr; exits 0 if embedded "
+            "scoring matches or is omitted, 1 on mismatch, 2 on input/validation/usage error)."
+        ),
     )
     parser.add_argument(
         "--workers",
@@ -1063,12 +1097,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             _validate_receipt_for_scoring(existing)
             scored = metrics.score_exp004(existing, tier0)
             rendered = json.dumps(scored, indent=2, sort_keys=True, allow_nan=False)
+            if "scoring" in existing:
+                embedded_rendered = json.dumps(existing["scoring"], indent=2, sort_keys=True, allow_nan=False)
+                scoring_match: bool | None = embedded_rendered == rendered
+            else:
+                scoring_match = None
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, json.JSONDecodeError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(f"[EXP-004 --score-only] ERROR ({type(exc).__name__}): {exc}", file=sys.stderr, flush=True)
             return 2
 
-        embedded = existing.get("scoring")
-        scoring_match = embedded == scored if embedded is not None else None
         op = scored["operational_gates"]
         print(
             f"[EXP-004 --score-only] verdict={scored['verdict']} | decision={scored['project_decision']} | "
@@ -1082,7 +1119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except BrokenPipeError:
             pass
         if scoring_match is False:
-            print("ERROR: Recomputed scoring does not match embedded receipt['scoring'].", file=sys.stderr)
+            print("ERROR: Recomputed scoring does not match embedded receipt['scoring'].", file=sys.stderr, flush=True)
             return 1
         return 0
 
