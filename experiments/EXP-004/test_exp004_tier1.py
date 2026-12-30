@@ -580,12 +580,23 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertAlmostEqual(opt_dm["metrics"]["trace"], 1.0, places=11)
         self.assertTrue(math.isfinite(opt_dm["metrics"]["objective_ha"]))
 
-        # Verify CRN optimizer descends on fixed CRN objective and fires qwc_callback ONLY during eval (8 times).
+        # Verify CRN shifted FD gradient across ALL 7 UCCSD parameters (exercising parity_mask != 0
+        # array-sgn blocks and multi-primitive ParamGroups in _primitive_deriv_and_reverse_dense),
+        # then verify CRN optimizer descends and fires qwc_callback ONLY during eval (8 times).
         rng_crn_check = np.random.default_rng(11)
         p0_chk, pats_chk = noise.sample_fault_table(
             traj_eng.two_gate_ids, traj_eng.one_gate_ids, traj_eng.block_begins, 1e-3, 4, rng_crn_check
         )
-        init_crn_obj, _ = traj_eng.crn_energy_and_grad(theta, p0_chk, pats_chk)
+        init_crn_obj, init_crn_grad = traj_eng.crn_energy_and_grad(theta, p0_chk, pats_chk)
+        for idx in range(ucc_spec.n_params):
+            tp = theta.copy()
+            tm = theta.copy()
+            tp[idx] += eps
+            tm[idx] -= eps
+            vp, _ = traj_eng.crn_shifted_energy_and_grad(tp, p0_chk, pats_chk)
+            vm, _ = traj_eng.crn_shifted_energy_and_grad(tm, p0_chk, pats_chk)
+            fd = (vp - vm) / (2.0 * eps)
+            self.assertAlmostEqual(float(init_crn_grad[idx]), fd, places=7, msg=f"UCCSD array-sgn CRN grad idx={idx}")
         qwc_crn_acc = metrics.DenseQWCEnsembleAccumulator(jw_f00, p_ro=noise.PRIMARY_P_RO, n_traj=8)
         opt_crn = traj_eng.optimize_noisy_crn(
             theta,
@@ -1480,6 +1491,36 @@ class Exp004Tier1Tests(unittest.TestCase):
         self.assertEqual(getattr(created_pools[0], "shutdown_kwargs"), {"wait": True, "cancel_futures": True})
         if hasattr(signal, "SIGTERM"):
             self.assertEqual(signal.getsignal(signal.SIGTERM), prev_sig_fail)
+
+        # Verify live POSIX SIGTERM delivery raises SystemExit(128 + SIGTERM), runs BaseException teardown,
+        # and restores the previous SIGTERM handler.
+        if os.name == "posix" and hasattr(signal, "SIGTERM"):
+            created_pools.clear()
+            prev_sig_term = signal.getsignal(signal.SIGTERM)
+            handler_installed = [False]
+
+            def _raise_sigterm_on_wait(_futs):
+                handler_installed[0] = signal.getsignal(signal.SIGTERM) != prev_sig_term
+                signal.raise_signal(signal.SIGTERM)
+                return iter(())
+
+            with (
+                mock.patch.object(runner, "_run_ideal_seed_task", side_effect=_fake_ideal),
+                mock.patch.object(runner, "_run_noisy_seed_task", side_effect=_fake_noisy),
+                mock.patch.object(runner, "ProcessPoolExecutor", _FakeSyncPool),
+                mock.patch.object(runner, "as_completed", side_effect=_raise_sigterm_on_wait),
+                mock.patch.object(runner, "_terminate_pool_workers", wraps=runner._terminate_pool_workers) as term_sig,
+                redirect_stderr(io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as ctx_sig:
+                    runner.run_all(workers=2, output_label="<stub-sigterm>")
+            self.assertTrue(handler_installed[0])
+            self.assertEqual(ctx_sig.exception.code, 128 + signal.SIGTERM)
+            self.assertEqual(term_sig.call_count, 1)
+            self.assertEqual(len(created_pools), 1)
+            self.assertTrue(getattr(created_pools[0], "shutdown_called"))
+            self.assertEqual(getattr(created_pools[0], "shutdown_kwargs"), {"wait": True, "cancel_futures": True})
+            self.assertEqual(signal.getsignal(signal.SIGTERM), prev_sig_term)
 
         # Direct unit tests for _terminate_pool_workers: _processes=None (no AttributeError) and stubborn worker -> kill().
         class _NullProcPool:

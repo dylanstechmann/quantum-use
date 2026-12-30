@@ -39,7 +39,7 @@
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
   },
   "generated_at_utc": "2026-12-30",
-  "head_commit_at_generation": "a4566a924c12c28d039fd0ff26f57823506fe0ac",
+  "head_commit_at_generation": "0ecfe95935e08c724e8dad9a521bd6ed49f3b1cc",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -145,7 +145,7 @@
     "experiments/EXP-004/results.json": "9da70c77d35c4b38ffcf54f2e98b1302c945fbe8e79c65198bfaa9f6af4f1170",
     "experiments/EXP-004/run_exp004.py": "e65c2121b7d9d279dc4ba4fc4d258963639920bd6bd0d48b164add69858adb43",
     "experiments/EXP-004/test_exp004_tier0.py": "015d8294d0832bf9260ea273ccf438d1c217e6be0cf90851da7ed2d835da5c53",
-    "experiments/EXP-004/test_exp004_tier1.py": "48541f8f321b395278d1bf4c7b7d5d3eb549af64180403220651b2670274b6af",
+    "experiments/EXP-004/test_exp004_tier1.py": "06ef9e623767bd3af2ffd0b99af6c60c7d540ccc0ed34806369821b1e7533019",
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
@@ -1107,7 +1107,7 @@
       "skip_markers": 0
     },
     "experiments/EXP-004/test_exp004_tier1.py": {
-      "assertions": 299,
+      "assertions": 308,
       "methods": [
         "test_exact_excitation_gate_and_shortcut_identities",
         "test_ansatz_symmetries_adjoint_gradients_and_f05_cas4_replay",
