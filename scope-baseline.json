@@ -35,10 +35,11 @@
     "experiments/EXP-004/hamiltonians/cu2o2_f10_cas6_jw.json": "37f632033dd4037e22f1900fdb55729afd632ed09f5c8999c645c50882b54e08",
     "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8.fcidump": "7b312a5f23004ad1c878033751d0f9be3056b93cf9bd640f1edcef87887cf2b0",
     "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8_jw.json": "6eab5f3710e4968d4f1238a8817bbaec8ceca134894e6512a71028f7296ce9a1",
+    "experiments/EXP-004/results.json": "9da70c77d35c4b38ffcf54f2e98b1302c945fbe8e79c65198bfaa9f6af4f1170",
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
   },
-  "generated_at_utc": "2026-12-29",
-  "head_commit_at_generation": "1a79b5ddee31eb83816503c4e64368744bef22eb",
+  "generated_at_utc": "2026-12-30",
+  "head_commit_at_generation": "0ecfe95935e08c724e8dad9a521bd6ed49f3b1cc",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -58,7 +59,7 @@
     "EXP-004": {
       "execution": "noisy simulator",
       "project": "regen-workbench-cu2o2-model",
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -75,17 +76,17 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "dc59dce9bd9288326942456cb5d845782e78dcad26e4aa55af2f545871b5bf74",
+    ".github/workflows/validate.yml": "8e36401c056cb2be55d44dbd39642d2f04742739eea77ffc493810effb76e509",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "98965229f5eebecd8332ab8b1efc421beafe6066bdcd4f8e35fad5d3734be6f4",
+    "CANDIDATES.md": "7c5ecf2da28d17aa3b77f590a90667087cd78a9077d79e91de52c4936932299c",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "cb1d7059cdd6416a85efe1db45f462c478002cb75e918b482497592a3d8cd248",
+    "EXPERIMENTS.md": "134e5b35c50b274e3c90826acb6b5350b6e04e514f4ba11b1db5f3bf11c1f4da",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "2f5a95c552428a58e444a072d50e2ca3d9863d3430c0de2c6af79e2fee08576a",
-    "ROADMAP.md": "928509230400a3d4534fee4fc9aa64b16b6e072eb2a2e4e32d56e7f20bebd126",
+    "README.md": "dc1465d5120026cec110dad31a4bd138d807bf43e3b4974804b27320a4ffa7ef",
+    "ROADMAP.md": "034ff3f71f337fc120fe835ee5eb68f800f4f60339de80564f0243c76ae5cd49",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -116,8 +117,11 @@
     "experiments/EXP-003/run_exp003.py": "6b50b55ffbd7c0af1527fb3d1b04af14869f4868e7fb03a535336bf420ac3912",
     "experiments/EXP-003/test_exp003.py": "2308c04b5780d7cff131634bc29d26d9b5fa5d819f72c6d701053d3b221174ea",
     "experiments/EXP-003/tuning.json": "141cd6dff587015d74dc900d4c2fe5dbade7a5a2330da74021849cbc89e08f23",
-    "experiments/EXP-004.md": "6df76c9e547ce238c4cd9694c479ecea992117086fc8a63aa68072341e1cf219",
+    "experiments/EXP-004.md": "15e2e10ea04af9628102ad245c3152159e05f71fabbfada556b4a458a052acf2",
     "experiments/EXP-004/build_tier0_baseline.py": "757d448c6a12b9d0d0582b8f9cd3c700f007dfa459ec0c18edfd23cd7f8d5fd7",
+    "experiments/EXP-004/exp004_ansatz.py": "b5ffb5c6911f0f76c3a45edd2a71e5e02d35f30a8c99675b66ba056772c916c1",
+    "experiments/EXP-004/exp004_metrics.py": "1da3f3b8d9813a3204a9d1f0722b10b6e42f8a51ffa6b98729070251ed418d85",
+    "experiments/EXP-004/exp004_noise.py": "f99645d4a958e864f686eec702b2b428902c8195dd8d1badd53c4c5344c6bd2e",
     "experiments/EXP-004/hamiltonians/cu2o2_f00_cas4.fcidump": "41b3275de4bde54d324c11d571341cdc079c628da641ebc95581ae48233f4ce4",
     "experiments/EXP-004/hamiltonians/cu2o2_f00_cas4_jw.json": "787ad2b1b1b1538ae8d48d2376f4e6758618d46d60282e73222b95b3dd048203",
     "experiments/EXP-004/hamiltonians/cu2o2_f00_cas6.fcidump": "3b6cd18042e92338f0082691844812fa77d06de672a8d60cf32d9ab916d3beba",
@@ -138,7 +142,10 @@
     "experiments/EXP-004/hamiltonians/cu2o2_f10_cas8_jw.json": "6eab5f3710e4968d4f1238a8817bbaec8ceca134894e6512a71028f7296ce9a1",
     "experiments/EXP-004/jw_utils.py": "c9f5f2102a4c60311daceaf9d928ff06619ca7f72d7706566447a231cc5cc729",
     "experiments/EXP-004/requirements.txt": "c8f57ecd03f2a46f32b2010879d86108dc7a111a8b36cec07a425a36c36690e8",
+    "experiments/EXP-004/results.json": "9da70c77d35c4b38ffcf54f2e98b1302c945fbe8e79c65198bfaa9f6af4f1170",
+    "experiments/EXP-004/run_exp004.py": "e65c2121b7d9d279dc4ba4fc4d258963639920bd6bd0d48b164add69858adb43",
     "experiments/EXP-004/test_exp004_tier0.py": "015d8294d0832bf9260ea273ccf438d1c217e6be0cf90851da7ed2d835da5c53",
+    "experiments/EXP-004/test_exp004_tier1.py": "06ef9e623767bd3af2ffd0b99af6c60c7d540ccc0ed34806369821b1e7533019",
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
@@ -264,12 +271,17 @@
       "verdict": "worked-no-advantage"
     },
     "experiments/EXP-004.md": {
-      "change_decision_length": 7,
+      "change_decision_length": 667,
       "claimed_hashes": [
+        "1da3f3b8d9813a3204a9d1f0722b10b6e42f8a51ffa6b98729070251ed418d85",
         "757d448c6a12b9d0d0582b8f9cd3c700f007dfa459ec0c18edfd23cd7f8d5fd7",
+        "9da70c77d35c4b38ffcf54f2e98b1302c945fbe8e79c65198bfaa9f6af4f1170",
         "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83",
+        "b5ffb5c6911f0f76c3a45edd2a71e5e02d35f30a8c99675b66ba056772c916c1",
         "c8f57ecd03f2a46f32b2010879d86108dc7a111a8b36cec07a425a36c36690e8",
-        "c9f5f2102a4c60311daceaf9d928ff06619ca7f72d7706566447a231cc5cc729"
+        "c9f5f2102a4c60311daceaf9d928ff06619ca7f72d7706566447a231cc5cc729",
+        "e65c2121b7d9d279dc4ba4fc4d258963639920bd6bd0d48b164add69858adb43",
+        "f99645d4a958e864f686eec702b2b428902c8195dd8d1badd53c4c5344c6bd2e"
       ],
       "execution_type": "noisy simulator",
       "headings": [
@@ -282,13 +294,13 @@
         "Decision"
       ],
       "human_review": "not reviewed",
-      "limitations_length": 610,
+      "limitations_length": 2813,
       "preregistered_text": {
         "Hypothesis": "Because Tier-0 baselines confirm strong multireference character (`D2h Ag` `|c0|^2 = 0.55\u20130.87`, lowest `C1` singlet `|c0|^2 = 0.33\u20130.87`, `BS-UHF <S^2> = 1.04\u20132.00`, full-basis `T1 = 0.034\u20130.060`) where same-Hamiltonian single-reference active-space `CCSD(T)` misses `1.6 mHa` chemical accuracy on 8/9 Hamiltonians vs. the lowest `C1` singlet (`+2.85` to `+10.40 mHa`) and on 7/9 vs. the same-symmetry `D2h Ag` singlet (`+4.88` to `+10.40 mHa`), an expressive ideal and low-noise (`p_2q = 1e-4` with confusion-matrix readout error mitigation, REM) VQE protocol (`UCCSD`, `k = 2` `D2h`-symmetric `UCCGSD`, or spin-penalized particle-conserving hardware-efficient ansatz, HEA) might reach chemical accuracy (`<= 1.6 mHa` vs. its symmetry-matched active-space `FCI` target) across `cas4`, `cas6`, and `cas8` within preregistered qubit-wise-commuting (QWC) shot budgets.",
         "Success threshold": "At least one tested VQE ansatz clears all primary conditions simultaneously across all 3 geometries (`f00`, `f05`, `f10`) on all three active spaces (`cas4`, `cas6`, `cas8`): (1) symmetry-matched active-space singlet energy error `<= 1.6 mHa` on all 3 geometries and isomerization-gap `Delta E` error `<= 1.6 mHa` vs. exact `FCI` with `abs(<S^2>) <= 0.05` at both `p_2q = 0` (`p_ro = 0`, ideal) and depolarizing gate noise `p_2q = 1e-4` (`p_1q = 1e-5`, symmetric readout error `p_ro = 1e-3` mitigated with tensor-product confusion-matrix REM, evaluated via exact noisy expectation values), (2) exact full-Hilbert QWC-grouped shot count for `1-sigma <= 1.6 mHa` across all `5/5` converged seeds (with `p_ro = 0` at `p_2q = 0` and `p_ro = 1e-3` REM variance inflation on the exact noisy state at `p_2q = 1e-4`) `<= 10^6` on `cas4`, `<= 2 * 10^6` on `cas6`, and `<= 5 * 10^6` on `cas8`, (3) cross-seed optimizer energy std `<= 0.5 mHa` across 5 independent parameter seeds with `5/5` seeds within `<= 1.6 mHa` under both `p_2q = 0` (`p_ro = 0`) and `p_2q = 1e-4` (`p_ro = 1e-3` with REM), and (4) `<= 0.00 USD` marginal cloud/provider cost on Tier-1 CPU (with local simulator runtime bounded at `<= 600 s` per geometry; practical wall-clock advantage would additionally require `<= 1.0x` median `PySCF` `CASCI` time, which a classical simulator cannot establish alone)."
       },
-      "project_decision": "unknown",
-      "sha256": "6df76c9e547ce238c4cd9694c479ecea992117086fc8a63aa68072341e1cf219",
+      "project_decision": "defer",
+      "sha256": "15e2e10ea04af9628102ad245c3152159e05f71fabbfada556b4a458a052acf2",
       "thresholds": [
         "Symmetry-matched singlet energy error `<= 1.6 mHa` on all 3 geometries and `Delta E` error `<= 1.6 mHa` vs. exact `FCI` with `abs(<S^2>) <= 0.05` at both `p_2q = 0` (`p_ro = 0`) and `p_2q = 1e-4` (`p_ro = 1e-3` with REM)",
         "Operational Tier-1 CPU bound `<= 600 s` per geometry (`0 s` queue time); practical speed advantage requires `<= 1.0x` median `PySCF` `CASCI` time (`<= 0.592 / 0.322 / 0.669 s`), which a classical simulator cannot establish alone",
@@ -296,7 +308,7 @@
         "Cross-seed optimizer energy std `<= 0.5 mHa` across 5 seeds and `5/5` seeds within `<= 1.6 mHa` under both `p_2q = 0` (`p_ro = 0`) and `p_2q = 1e-4` (`p_ro = 1e-3` with REM, exact expectation values)",
         "Exact full-Hilbert QWC-grouped shots for `1-sigma <= 1.6 mHa` (`5/5` seeds; `p_ro = 0` at `p_2q = 0`, `p_ro = 1e-3` with REM on exact noisy state at `p_2q = 1e-4`): `<= 10^6` (`cas4`), `<= 2 * 10^6` (`cas6`), `<= 5 * 10^6` (`cas8`), plus raw vs. REM readout bias and analytical QPE walk-operator counts"
       ],
-      "verdict": "planned"
+      "verdict": "worked-no-advantage"
     }
   },
   "schema_version": 2,
@@ -746,6 +758,144 @@
         "write_new_canonical_json"
       ]
     },
+    "experiments/EXP-004/exp004_ansatz.py": {
+      "cli_flags": [],
+      "constants": {
+        "ANSATZ_NAMES": [
+          "uccsd",
+          "uccgsd2",
+          "qnp_hea"
+        ],
+        "HEA_LAYERS_CAS4": 6,
+        "HEA_LAYERS_CAS6": 8,
+        "HEA_LAYERS_CAS8": 8,
+        "SPIN_PENALTY": 2.0,
+        "UCC_GSD_LAYERS": 2
+      },
+      "functions": [
+        "_finalize_ansatz",
+        "_hf_prep_gates",
+        "_opposite_spin_double_primitives",
+        "bit_parity",
+        "build_ansatz",
+        "build_qnp_hea",
+        "build_uccgsd2",
+        "build_uccsd",
+        "compute_cx_depth",
+        "double_excitation_gate_specs",
+        "excitation_parity_spec",
+        "hf_bitstring_index",
+        "instantiate_gate_specs",
+        "pauli_z_signs",
+        "single_excitation_gate_specs"
+      ]
+    },
+    "experiments/EXP-004/exp004_metrics.py": {
+      "cli_flags": [],
+      "constants": {
+        "CHEMICAL_ACCURACY_MHA": 1.6,
+        "COST_LIMIT_USD": 0.0,
+        "PREREGISTERED_TARGET_SYMMETRY": [
+          [
+            "uccsd",
+            "d2h_ag"
+          ],
+          [
+            "uccgsd2",
+            "d2h_ag"
+          ],
+          [
+            "qnp_hea",
+            "c1_singlet"
+          ]
+        ],
+        "QWC_SHOT_CAP_CAS4": 1000000,
+        "QWC_SHOT_CAP_CAS6": 2000000,
+        "QWC_SHOT_CAP_CAS8": 5000000,
+        "REQUIRED_ACTIVE_SPACES": [
+          4,
+          6,
+          8
+        ],
+        "REQUIRED_GEOMETRIES": [
+          "f00",
+          "f05",
+          "f10"
+        ],
+        "REQUIRED_SEEDS": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "SEED_STD_LIMIT_MHA": 0.5,
+        "SPIN_PURITY_LIMIT": 0.05,
+        "WALL_TIME_LIMIT_S": 600.0
+      },
+      "functions": [
+        "_assemble_qwc_metrics",
+        "_batch_dense_real_pauli_expectations",
+        "_collect_required_masks",
+        "_dm_pauli_expectation",
+        "_fwht_inplace",
+        "_group_masks_by_xm",
+        "_parse_pauli_ops",
+        "_qwc_product_masks",
+        "_ref_energy",
+        "_require_finite_float",
+        "_require_strict_int",
+        "_score_regime_space",
+        "compute_qwc_shots_dm",
+        "compute_qwc_shots_pure",
+        "estimate_qpe_resources",
+        "partition_qwc_groups",
+        "score_exp004"
+      ]
+    },
+    "experiments/EXP-004/exp004_noise.py": {
+      "cli_flags": [],
+      "constants": {
+        "NOISE_SWEEP_P2Q": [
+          0.0,
+          0.0001,
+          0.0003,
+          0.001
+        ],
+        "ONE_QUBIT_ERROR_RATIO": 0.1,
+        "PRIMARY_P2Q": 0.0001,
+        "PRIMARY_P_RO": 0.001,
+        "TRAJECTORY_EVAL_CAS6": 256,
+        "TRAJECTORY_EVAL_CAS8": 128,
+        "TRAJECTORY_OPT_CAS6": 16,
+        "TRAJECTORY_OPT_CAS8": 8,
+        "_DM_CKPT_BUDGET_BYTES": 33554432
+      },
+      "functions": [
+        "_apply_1q_gate_dm",
+        "_apply_cx_dm",
+        "_apply_noisy_gate_dm",
+        "_apply_noisy_group_dm",
+        "_cx_swap_indices",
+        "_depolarize_1q_dm",
+        "_depolarize_2q_dm",
+        "_dm_ry_deriv",
+        "_gate_qubits",
+        "_primitive_deriv_and_reverse_dense",
+        "_ry_deriv_dot_dense",
+        "_sample_pos_binomial",
+        "apply_circuit_dense",
+        "apply_gate_dense",
+        "apply_primitive_dense",
+        "apply_real_pauli_dense",
+        "build_full_jw_csr",
+        "build_full_jw_matrix",
+        "build_trajectory_operators",
+        "primitive_dense_table",
+        "raw_readout_jw_terms",
+        "sample_fault_table"
+      ]
+    },
     "experiments/EXP-004/jw_utils.py": {
       "cli_flags": [],
       "constants": {
@@ -777,6 +927,78 @@
         "sparse_str_to_masks",
         "spatial_integrals_to_jw",
         "word_to_sparse_str"
+      ]
+    },
+    "experiments/EXP-004/run_exp004.py": {
+      "cli_flags": [
+        "--output",
+        "--score-only",
+        "--workers"
+      ],
+      "constants": {
+        "ACTIVE_SPACES": [
+          4,
+          6,
+          8
+        ],
+        "BASE_INIT_SEED": 20261229,
+        "CRN_SEED_OFFSET": 500000,
+        "EVAL_SEED_OFFSET": 900000,
+        "GEOMETRIES": [
+          "f00",
+          "f05",
+          "f10"
+        ],
+        "IDEAL_MAXITER": 600,
+        "INIT_SCALE_HEA": 0.15,
+        "INIT_SCALE_UCC": 0.05,
+        "MAX_SCORE_RECEIPT_BYTES": 33554432,
+        "NOISY_CRN_MAXITER": 40,
+        "NOISY_DM_MAXITER": 60,
+        "SEEDS": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "SOURCE_FILES": [
+          "exp004_ansatz.py",
+          "exp004_noise.py",
+          "exp004_metrics.py",
+          "run_exp004.py",
+          "jw_utils.py",
+          "requirements.txt"
+        ],
+        "SWEEP_SEED_OFFSET": 1300000,
+        "TIER0_RECEIPT_SHA256": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
+      },
+      "functions": [
+        "_deterministic_seed",
+        "_get_worker_trajectory_ops",
+        "_is_symlink_or_junction",
+        "_lpt_pair_order",
+        "_read_loadavg",
+        "_reject_json_constant",
+        "_resolve_git_executable",
+        "_run_ideal_seed_task",
+        "_run_noise_sweep_point_task",
+        "_run_noisy_seed_task",
+        "_safe_mp_context",
+        "_terminate_pool_workers",
+        "_validate_receipt_for_scoring",
+        "collect_provenance",
+        "initial_angles",
+        "load_strict_json_text",
+        "load_verified_tier0",
+        "main",
+        "read_bounded_regular_json",
+        "render_results_json_bytes",
+        "run_all",
+        "sha256_bytes",
+        "sha256_file",
+        "validate_output_path",
+        "write_new_bytes"
       ]
     }
   },
@@ -881,6 +1103,19 @@
         "test_all_nine_frozen_hamiltonians_reconvert_and_match_fci",
         "test_builder_helpers_replay_and_no_overwrite_guards",
         "test_report_numbers_match_frozen_tier0_receipt"
+      ],
+      "skip_markers": 0
+    },
+    "experiments/EXP-004/test_exp004_tier1.py": {
+      "assertions": 308,
+      "methods": [
+        "test_exact_excitation_gate_and_shortcut_identities",
+        "test_ansatz_symmetries_adjoint_gradients_and_f05_cas4_replay",
+        "test_exact_dm_adjoint_readout_and_trajectory_parity",
+        "test_full_hilbert_qwc_variance_and_qpe_formulas",
+        "test_runner_output_guards_and_rule7_scorer",
+        "test_stubbed_run_all_orchestration_and_cpu_accounting",
+        "test_frozen_results_receipt_provenance_replay_and_report_sync"
       ],
       "skip_markers": 0
     },
@@ -1211,6 +1446,11 @@
         "job": "validate-exp004-tier0",
         "name": "Verify EXP-004 Tier-0 PySCF baselines and frozen Hamiltonians",
         "run": "python experiments/EXP-004/test_exp004_tier0.py -v"
+      },
+      {
+        "job": "validate-exp004-tier0",
+        "name": "Verify EXP-004 Tier-1 VQE ansatze, noise engines, metrics and receipt",
+        "run": "python experiments/EXP-004/test_exp004_tier1.py -v"
       }
     ]
   }

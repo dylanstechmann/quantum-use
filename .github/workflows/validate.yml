@@ -73,8 +73,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: python experiments/EXP-003/test_exp003.py -v
 
+  # Keep job ID and Tier-0 setup step names stable for tools/check_scope_drift.py baseline continuity.
   validate-exp004-tier0:
-    name: Validate EXP-004 Tier-0 (ubuntu-latest, Python 3.12)
+    name: Validate EXP-004 Tier-0 and Tier-1 (ubuntu-latest, Python 3.12)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,3 +95,8 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: python experiments/EXP-004/test_exp004_tier0.py -v
+      - name: Verify EXP-004 Tier-1 VQE ansatze, noise engines, metrics and receipt
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: python experiments/EXP-004/test_exp004_tier1.py -v
