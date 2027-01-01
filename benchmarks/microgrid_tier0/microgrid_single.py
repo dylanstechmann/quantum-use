@@ -16,6 +16,21 @@ Two cost conventions are exposed, and they are not interchangeable:
 - ``upstream_bug_compat=False`` (default) is the bug-corrected upstream-rules model: the
   islanded surplus credit is clamped to ``0.0``. Every MILP parity comparison, gate
   evaluation and Tier-0 receipt uses this corrected convention.
+
+Piecewise-linear DG cost envelope
+---------------------------------
+The MILP replaces the convex quadratic fuel term ``dg_a * p_dg**2`` with a tangent
+(supporting-hyperplane) lower envelope using ``n_pwl_segments`` evenly spaced cuts over
+``[min_dg, max_dg]``. A tangent at ``x_s`` underestimates ``a * p**2`` by ``a * (p - x_s)**2``,
+so with segment width ``h = (max_dg - min_dg) / n_pwl_segments`` the exact worst-case
+underestimate is ``a * h**2 / 4`` per generator-hour, attained midway between two adjacent cut
+points. For the approved 24 segments that is ``0.0009 * 3.75**2 / 4 = 3.16e-3`` USD/h; the
+measured envelope error on an optimal schedule is smaller because DG dispatch rarely lands
+midway between cuts, and it is reported next to the analytic bound. The earlier plan sketch's
+"< 5e-5 USD/hr" claim is not attainable with 24 or even 60 tangent cuts (60 cuts give
+``5.1e-4`` USD/h, still an order of magnitude above the claim). The corrected bound is computed
+by :func:`pwl_max_error_usd_per_hour` and every reported objective is re-evaluated exactly on the
+returned schedule.
 """
 
 from __future__ import annotations
@@ -34,6 +49,7 @@ for _env in (
 
 import math
 import time
+import warnings
 from collections.abc import Sequence
 from typing import Any
 
@@ -43,12 +59,19 @@ from scipy.sparse import csc_matrix
 
 __all__ = (
     "SINGLE_SCENARIOS",
+    "SINGLE_PWL_SEGMENTS",
     "evaluate_stage_upstream",
     "evaluate_soc_trajectory_upstream",
+    "pwl_max_error_usd_per_hour",
+    "pwl_max_error_bound_usd",
+    "certified_gap",
     "solve_single_dp",
     "solve_single_milp",
     "verify_single_milp_solution",
 )
+
+# Approved piecewise-linear envelope size for the single-microgrid MILP.
+SINGLE_PWL_SEGMENTS = 24
 
 SINGLE_SCENARIOS: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("fault_10_13", (10, 11, 12, 13)),
@@ -58,6 +81,63 @@ SINGLE_SCENARIOS: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("fault_18_21", (18, 19, 20, 21)),
     ("fault_none", ()),
 )
+
+
+def pwl_max_error_usd_per_hour(dg_a: float, dg_min_kw: float, dg_max_kw: float, n_segments: int) -> float:
+    """Exact worst-case tangent-envelope underestimate of ``dg_a * p**2`` per generator-hour.
+
+    Tangent cuts underestimate ``a * p**2`` by ``a * (p - x_s)**2``; with ``S`` evenly spaced cut
+    points the half-width of a covered segment is ``h/2`` with ``h = (max - min) / S``, giving a
+    worst case of ``a * h**2 / 4``.
+    """
+    if isinstance(n_segments, bool) or not isinstance(n_segments, int) or n_segments < 1:
+        raise ValueError(f"n_segments must be an int >= 1, got {n_segments!r}")
+    width = (float(dg_max_kw) - float(dg_min_kw)) / float(n_segments)
+    return float(dg_a) * width * width / 4.0
+
+
+def pwl_max_error_bound_usd(
+    data: dict[str, Any],
+    n_segments: int,
+    horizon_hours: int | None = None,
+    mode: str = "engineering_standard",
+) -> float:
+    """Analytic bound on the total PWL underestimate over a 24-hour single-microgrid horizon."""
+    params = data["parameters"]
+    horizon = int(params["horizon_hours"]) if horizon_hours is None else int(horizon_hours)
+    max_dg = 120.0 if mode == "upstream_parity" else float(params["max_dg_kw"])
+    per_hour = pwl_max_error_usd_per_hour(
+        float(params["dg_a_usd_per_kw2"]), float(params["min_dg_kw"]), max_dg, n_segments
+    )
+    return float(per_hour * horizon)
+
+
+CERTIFIED_GAP_REL_TOL = 1e-9
+
+
+def certified_gap(
+    exact_cost_usd: float | None,
+    best_bound_usd: float | None,
+    *,
+    rel_tol: float = CERTIFIED_GAP_REL_TOL,
+) -> tuple[float | None, str]:
+    """Certified nonlinear gap in percent plus a status string; fails closed.
+
+    ``status`` is ``"certified"`` or one of ``"no_incumbent"``, ``"missing_bound"``,
+    ``"invalid_bound"`` (the dual / best bound exceeds the exact incumbent cost beyond
+    ``rel_tol``). A missing bound is never replaced by the incumbent objective and a violated
+    bound is never clamped to a zero gap; both cases return ``None`` so the gap criterion fails.
+    """
+    if exact_cost_usd is None or not math.isfinite(float(exact_cost_usd)):
+        return None, "no_incumbent"
+    if best_bound_usd is None or not math.isfinite(float(best_bound_usd)):
+        return None, "missing_bound"
+    exact = float(exact_cost_usd)
+    bound = float(best_bound_usd)
+    scale = max(abs(exact), 1e-9)
+    if bound - exact > rel_tol * scale:
+        return None, "invalid_bound"
+    return float(max(0.0, exact - bound) / scale * 100.0), "certified"
 
 
 def evaluate_stage_upstream(
@@ -533,8 +613,9 @@ def solve_single_milp(
     fault_hours_1based: Sequence[int],
     *,
     mode: str = "upstream_parity",
-    n_pwl_segments: int = 60,
-    time_limit_s: float = 30.0,
+    n_pwl_segments: int = SINGLE_PWL_SEGMENTS,
+    time_limit_s: float = 60.0,
+    mip_rel_gap: float = 1e-4,
 ) -> dict[str, Any]:
     """Solve continuous-SOC 24-hour interrupted microgrid dispatch via SciPy HiGHS MILP."""
     if mode not in ("upstream_parity", "engineering_standard"):
@@ -687,18 +768,32 @@ def solve_single_milp(
             _add_row(((off_q + t, 1.0), (off_dg + t, -slope), (off_u + t, intercept)), 0.0, np.inf)
 
     mat = csc_matrix((vals, (rows, cols)), shape=(len(con_lb), n_vars), dtype=np.float64)
-    res = milp(
-        c=c_obj,
-        integrality=integrality,
-        bounds=Bounds(lb, ub),
-        constraints=LinearConstraint(mat, np.asarray(con_lb), np.asarray(con_ub)),
-        options={"time_limit": float(time_limit_s), "mip_rel_gap": 1e-9, "presolve": True},
-    )
+    build_s = float(time.perf_counter() - t_wall0)
+
+    # ``threads`` and ``random_seed`` are not first-class SciPy options; SciPy forwards unknown
+    # keys to HiGHS verbatim with a RuntimeWarning (verified against SciPy 1.11.4).
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Unrecognized options detected", category=RuntimeWarning)
+        t_solve0 = time.perf_counter()
+        res = milp(
+            c=c_obj,
+            integrality=integrality,
+            bounds=Bounds(lb, ub),
+            constraints=LinearConstraint(mat, np.asarray(con_lb), np.asarray(con_ub)),
+            options={
+                "time_limit": float(time_limit_s),
+                "mip_rel_gap": float(mip_rel_gap),
+                "presolve": True,
+                "threads": 1,
+                "random_seed": 0,
+            },
+        )
+        solve_s = float(time.perf_counter() - t_solve0)
     wall_s = float(time.perf_counter() - t_wall0)
     cpu_s = float(time.process_time() - t_cpu0)
 
-    if not res.success or res.x is None:
-        raise RuntimeError(f"HiGHS single MILP failed ({mode}): status={res.status}, msg={res.message}")
+    if res.x is None:
+        raise RuntimeError(f"HiGHS single MILP returned no incumbent ({mode}): status={res.status}, msg={res.message}")
 
     x = res.x
     sol_dict = {
@@ -712,12 +807,12 @@ def solve_single_milp(
         "dg_commit": [int(round(float(v))) for v in x[off_u : off_u + horizon]],
     }
     audit = verify_single_milp_solution(data, fault_hours_1based, sol_dict, mode=mode)
-    mip_lb = float(getattr(res, "mip_dual_bound", res.fun))
+    # No substitution: a missing dual bound stays missing and fails the gap criterion.
+    raw_bound = getattr(res, "mip_dual_bound", None)
+    mip_lb = None if raw_bound is None else float(raw_bound)
     pwl_gap = audit["exact_nonlinear_cost_usd"] - float(res.fun)
-    rel_cert_gap = (
-        max(0.0, audit["exact_nonlinear_cost_usd"] - mip_lb)
-        / max(1.0, abs(audit["exact_nonlinear_cost_usd"]))
-    )
+    gap_pct, certification_status = certified_gap(audit["exact_nonlinear_cost_usd"], mip_lb)
+    raw_gap = getattr(res, "mip_gap", None)
 
     return {
         "solver": f"scipy_highs_milp_{mode}",
@@ -728,12 +823,18 @@ def solve_single_milp(
         "n_constraints": len(con_lb),
         "n_pwl_segments": n_pwl_segments,
         "status": int(res.status),
+        "status_name": "OPTIMAL" if int(res.status) == 0 else f"STATUS_{int(res.status)}",
         "milp_objective_usd": float(res.fun),
         "mip_dual_bound_usd": mip_lb,
+        "solver_mip_gap_pct": None if raw_gap is None else float(raw_gap) * 100.0,
         "exact_nonlinear_cost_usd": audit["exact_nonlinear_cost_usd"],
         "pwl_approximation_gap_usd": float(pwl_gap),
-        "certified_nonlinear_rel_gap": float(rel_cert_gap),
+        "pwl_error_bound_usd": pwl_max_error_bound_usd(data, n_pwl_segments, mode=mode),
+        "certified_nonlinear_gap_pct": gap_pct,
+        "certification_status": certification_status,
         "max_constraint_violation": audit["max_constraint_violation"],
+        "build_time_s": build_s,
+        "solve_time_s": solve_s,
         "wall_time_s": wall_s,
         "cpu_time_s": cpu_s,
         **sol_dict,

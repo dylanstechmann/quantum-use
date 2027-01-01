@@ -7,28 +7,111 @@ feeder with islanding windows, DG binary commitment, startup/shutdown costs,
 minimum up/down times, ramp limits, BESS exclusivity, and islanded spinning reserve)
 creates a classical solver bottleneck for SciPy HiGHS MILP or OR-Tools CP-SAT.
 
-This is the final frozen Tier-0 formulation; the physics and instance generator are
-frozen and must not be retuned:
+Approved formulation (restored; owner-selected "Restore approved protocol")
+----------------------------------------------------------------------------
+Generator ranges (per microgrid, all drawn once per instance and seed):
 
-- Generator ranges: per-microgrid load scale ``U(0.75, 1.05)``, renewable scale
-  ``U(0.75, 1.20)``, a per-microgrid whole-day shift of ``-1/0/+1`` hours (``np.roll``),
-  per-day load factor ``U(0.93, 1.07)``, per-day renewable factor ``U(0.75, 1.15)``,
-  and per-hour load jitter ``U(0.97, 1.03)``; profiles are rounded to 0.1 kW so both
-  solvers see identical data.
-- Feeder cap: ``FEEDER_CAP_LOAD_FRAC = 0.55`` of the peak aggregate load, zero during
-  fault hours.
-- Islanded spinning reserve: ``SPINNING_RESERVE_FRAC = 0.10`` applied to
-  ``max(0, sum_m(load - ren))`` in fault hours. The reserve left-hand side uses DG
-  headroom only (``sum_m(dg_max * u - p_dg)``), since BESS output is not committing.
-- Inter-microgrid tie flow limit ``tie_limit_kw = 150``; minimum up/down times 3/2 h.
-- DG ramp limit ``U(35, 50)`` kW/h; startup/shutdown decisions are modelled with
-  ``v``/``w`` binaries and a ``max(dg_min, ramp)`` startup ramp allowance.
-- CP-SAT integer scaling: 0.1 kW for powers and 1e-5 USD for the objective, with the
-  SOC dynamics multiplied by 90 so ``eta_ch = 0.9`` and ``1 / eta_dis = 10/9`` stay exact.
+- load scale ``U(0.80, 1.25)``,
+- renewable (PV/wind) scale ``U(0.75, 1.25)``,
+- BESS usable capacity ``U(120, 200)`` kWh,
+- DG minimum output ``U(25, 35)`` kW and maximum output ``U(85, 115)`` kW,
+- DG startup cost ``U(4.0, 8.0)`` USD and shutdown cost ``U(1.5, 3.0)`` USD,
+- DG ramp limit fixed at ``35`` kW/h, minimum up-time ``3`` h, minimum down-time ``2`` h.
 
-HiGHS (SciPy ``milp``) and CP-SAT solve the same MILP, with a convex piecewise-linear
-tangent lower envelope for the quadratic DG cost; every reported objective is
-re-evaluated exactly on the returned schedule by ``verify_mmg_uc_solution``.
+Constraints:
+
+- Shared feeder thermal capacity ``|sum_m (p_imp_{m,t} - p_exp_{m,t})| <= F_cap(t)`` with
+  ``F_cap(t) = 0`` during islanding (fault) hours and ``F_cap(t) = 0.55 * sum_m peak_net_load_m``
+  during peak hours.
+- Islanded spinning reserve during fault hours:
+  ``sum_m (dg_max_m * u_{m,t} - p_dg_{m,t}) + sum_m p_dis_avail_{m,t} >= 0.15 * sum_m load_{m,t}``,
+  i.e. DG headroom plus available battery discharge power against 15% of gross load. The
+  requirement is rounded up (``ceil``) to the 0.1 kW power grid so continuous HiGHS, integer
+  CP-SAT and the verifier apply the same conservative value. The additional battery headroom is
+  ``p_dis_avail_{m,t} = min(max(0, pmax_batt_m - p_dis_{m,t}),
+  max(0, soc_{m,t} - soc_min) * es_m * eta_dis)``: it subtracts the concurrent discharge already
+  used in that hour and is capped by the energy stored above ``soc_min`` for one hour. It is
+  linearized in the MILP as an auxiliary variable bounded above by both terms, so the model can
+  never overstate availability or double-count discharge already serving load.
+
+Pre-committed definitions where the plan sketch is ambiguous (choose + document)
+-------------------------------------------------------------------------------
+- **Peak hours (``PEAK_HOUR_NET_LOAD_FRAC = 0.80``, per day).** Let
+  ``N_t = sum_m max(0, load_{m,t} - ren_{m,t})`` be the aggregate positive net load. A
+  grid-connected hour of day ``d`` is a *peak hour* iff ``N_t >= 0.80 * max_{t in day d, not in
+  fault} N_t``. The threshold is per calendar day, so every non-fault day of a multi-day horizon
+  has at least one peak hour (the day's own aggregate net-load maximum), which a horizon-wide
+  threshold would not guarantee at ``T = 72``/``168``. The rule is scale-free and deterministic
+  for every ``M``/``T``/seed.
+- **Feeder capacity is peak-and-islanding constrained.** ``F_cap(t) = 0`` in fault hours and
+  ``0.55 * sum_m peak_net_load_m`` in peak hours, exactly as the plan specifies, where
+  ``peak_net_load_m = max_{t not in fault} max(0, load_{m,t} - ren_{m,t})`` is the per-microgrid
+  peak positive net load and ``sum_m peak_net_load_m`` is the plan's denominator. All other
+  (non-peak, grid-connected) hours carry the design thermal rating
+  ``FEEDER_CAP_OFFPEAK_FRAC * sum_m peak_net_load_m`` with ``FEEDER_CAP_OFFPEAK_FRAC = 1.0``,
+  which is >= any aggregate net import, so it never binds on net flow and only caps gross
+  import / battery charging above the design rating. In other words the approved 0.55 squeeze is
+  applied *only* to peak hours (never relaxed), and there is no additional unapproved off-peak
+  tightening.
+- **Certified gap.** ``certified_gap_pct = 100 * max(0, exact_cost - best_bound) / |exact_cost|``,
+  where ``exact_cost`` is the exact nonlinear (quadratic DG fuel + startup/shutdown + grid
+  energy) cost re-evaluated on the returned schedule and ``best_bound`` is the solver's dual /
+  best bound for the piecewise-linear MILP. Because the tangent envelope underestimates the
+  quadratic, the MILP optimum and its dual bound are both valid lower bounds of the exact
+  nonlinear optimum, so the certified gap remains a valid (conservative) bound.
+
+Disclosed implementation additions (kept because they are plan-compatible)
+-------------------------------------------------------------------------
+- ``FEED_IN_TARIFF_RATIO = 0.90`` of the import price for exports. The plan's
+  ``|sum_m (p_imp - p_exp)|`` feeder constraint presumes exports exist; a below-retail feed-in
+  tariff keeps export from being an arbitrage source.
+- ``TIE_LIMIT_KW = 150`` per-microgrid tie flow limit, a physical interconnection rating that is
+  subordinate to the system-level feeder cap.
+- Renewable curtailment variable ``p_curt >= 0`` (bounded by renewable output plus DG capacity
+  plus the tie limit) so islanded surplus hours stay feasible, as in the single-microgrid model.
+- Per-day load factor ``U(0.93, 1.07)``, per-day renewable factor ``U(0.75, 1.15)``, per-hour load
+  jitter ``U(0.97, 1.03)`` and a per-microgrid whole-day ``-1/0/+1`` hour ``np.roll`` shift keep
+  multi-day horizons heterogeneous instead of repeating day 1. Profiles are rounded to 0.1 kW so
+  continuous HiGHS and 0.1 kW integer CP-SAT see identical data.
+- Battery power rating ``pmax_batt = 0.18 * es`` (the frozen upstream ratio of 30 kW to 166.7 kWh)
+  and terminal SOC ``>= 0.20`` with initial SOC ``U(0.40, 0.60)``.
+- Islanding windows: on even day indices the 0-based hours ``9..12`` (midday) and ``17..18``
+  (evening peak), on odd day indices the 0-based hours ``14..17`` (afternoon/evening).
+- Piecewise-linear DG cost uses tangent (supporting-hyperplane) cuts over
+  ``[dg_min_m, dg_max_m]``. With ``a = dg_a`` and segment width ``h = (dg_max - dg_min) / S``, the
+  worst-case underestimate of ``a * p^2`` per generator-hour is exactly ``a * h**2 / 4``, attained
+  midway between two adjacent cut points where each tangent is ``a * (h/2)**2`` below the curve.
+  The measured gap is re-evaluated exactly on the returned schedule and reported alongside this
+  analytic bound.
+
+HiGHS (SciPy ``milp``) and CP-SAT solve the same MILP. Solver settings follow the approved
+protocol: HiGHS ``mip_rel_gap = 1e-4``, ``presolve = True``, 60 s limit, ``threads = 1`` and a
+fixed ``random_seed`` (passed to HiGHS verbatim through SciPy, which supports only ``disp``,
+``presolve``, ``time_limit``, ``node_limit`` and ``mip_rel_gap`` and forwards other keys with a
+``RuntimeWarning``); CP-SAT with one search worker (no interleaving), a fixed seed, 0.1 kW power
+resolution and ``relative_gap_limit = 1e-4``.
+
+CP-SAT objective unit (declared honestly): the plan asks for a ``$0.001`` cost resolution.
+Millidollar coefficients would quantize each 0.056-0.093 USD/kWh tariff coefficient -- worth only
+5-10 md per 0.1 kWh decision unit -- to an integer, a rounding error of up to 0.5 md, i.e. **up to
+10% per coefficient**. That would swamp the 0.50% gate and could also push the model's bound off
+the exact optimum, so the objective is instead solved in ``CPSAT_OBJECTIVE_UNIT_USD = 1e-9`` USD,
+the coarsest unit that keeps every coefficient exact given the frozen price precision (7 decimals,
+plus one more from the 0.90 feed-in tariff). Every CP-SAT record and the receipt config declare
+the unit actually used (``objective_unit_usd``), the approved unit
+(``approved_cost_unit_usd``) and the reason (``objective_unit_note``), so nothing is claimed at
+``1e-3`` while solving finer. ``cpsat_tariff_quantization`` reports the resulting coefficient
+rounding for both units.
+
+Certification fails closed: ``certified_nonlinear_gap_pct`` is ``None`` (and the gap criterion
+fails) when the solver returns no incumbent, no usable dual / best bound, or a bound that exceeds
+the exact nonlinear incumbent cost beyond a ``1e-9`` relative tolerance. The incumbent objective is
+never substituted for a missing bound and the gap is never silently clamped to zero; a
+``certification_status`` string records which case applied.
+
+Every solver returns a structured record. Non-incumbent outcomes (``TIME_LIMIT``/``UNKNOWN``/
+``INFEASIBLE``) carry explicit ``None`` gap fields, ``has_incumbent = False`` and
+``certified_nonlinear_gap_pct = None`` so they can never be mistaken for a passing run.
 """
 
 from __future__ import annotations
@@ -47,6 +130,7 @@ for _env in (
 
 import math
 import time
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -58,11 +142,37 @@ from scipy.sparse import csc_matrix
 
 __all__ = (
     "MMG_UC_SWEEP_GRID",
+    "MMG_PWL_SEGMENTS",
     "FEED_IN_TARIFF_RATIO",
+    "TIE_LIMIT_KW",
     "SPINNING_RESERVE_FRAC",
     "FEEDER_CAP_LOAD_FRAC",
+    "FEEDER_CAP_OFFPEAK_FRAC",
+    "PEAK_HOUR_NET_LOAD_FRAC",
+    "LOAD_SCALE_RANGE",
+    "REN_SCALE_RANGE",
+    "BESS_KWH_RANGE",
+    "DG_MIN_KW_RANGE",
+    "DG_MAX_KW_RANGE",
+    "DG_STARTUP_USD_RANGE",
+    "DG_SHUTDOWN_USD_RANGE",
+    "DG_RAMP_KW",
+    "MIN_UP_HOURS",
+    "MIN_DOWN_HOURS",
+    "CPSAT_POWER_UNIT_KW",
+    "CPSAT_OBJECTIVE_UNIT_USD",
+    "CPSAT_APPROVED_COST_UNIT_USD",
+    "CPSAT_NUM_SEARCH_WORKERS",
+    "CPSAT_RANDOM_SEED",
+    "CPSAT_RELATIVE_GAP_LIMIT",
+    "PWL_SEGMENT_RANGE",
     "MMGUCInstance",
     "generate_mmg_uc_instance",
+    "pwl_max_error_usd_per_hour",
+    "pwl_max_error_bound_usd",
+    "battery_discharge_availability_kw",
+    "certified_gap",
+    "cpsat_tariff_quantization",
     "verify_mmg_uc_solution",
     "solve_mmg_uc_highs",
     "solve_mmg_uc_cpsat",
@@ -79,10 +189,68 @@ MMG_UC_SWEEP_GRID: tuple[tuple[int, int, tuple[int, ...], bool], ...] = (
     (32, 168, (0, 1), False),
 )
 
-FEED_IN_TARIFF_RATIO = 0.90
-SPINNING_RESERVE_FRAC = 0.10
+# Approved generator ranges and dispatch physics.
+LOAD_SCALE_RANGE = (0.80, 1.25)
+REN_SCALE_RANGE = (0.75, 1.25)
+BESS_KWH_RANGE = (120.0, 200.0)
+BESS_POWER_FRAC = 0.18
+DG_MIN_KW_RANGE = (25.0, 35.0)
+DG_MAX_KW_RANGE = (85.0, 115.0)
+DG_STARTUP_USD_RANGE = (4.0, 8.0)
+DG_SHUTDOWN_USD_RANGE = (1.5, 3.0)
+DG_RAMP_KW = 35.0
+MIN_UP_HOURS = 3
+MIN_DOWN_HOURS = 2
+SOC_INIT_RANGE = (0.40, 0.60)
+SOC_END_MIN = 0.20
+
+# Shared feeder / reserve protocol.
+SPINNING_RESERVE_FRAC = 0.15
 FEEDER_CAP_LOAD_FRAC = 0.55
+FEEDER_CAP_OFFPEAK_FRAC = 1.0
+PEAK_HOUR_NET_LOAD_FRAC = 0.80
+FEED_IN_TARIFF_RATIO = 0.90
+TIE_LIMIT_KW = 150.0
+
+# Approved piecewise-linear segment count (the plan names 24 for the single microgrid and does
+# not permit a coarser envelope for the coupled model).
+MMG_PWL_SEGMENTS = 24
+PWL_SEGMENT_RANGE = (4, 240)
+
+# Approved CP-SAT integer scaling: 0.1 kW powers, one search worker, fixed seed.
+CPSAT_POWER_UNIT_KW = 0.1
+# The plan asks for a $0.001 (millidollar) cost resolution. In millidollars each 0.056-0.093
+# USD/kWh tariff coefficient is worth only 5-10 md per 0.1 kWh decision unit and must round to an
+# integer, a rounding error of up to 0.5 md, i.e. up to 10% per coefficient -- which would swamp
+# the 0.50% certification target before any search error and would also let a rounded model bound
+# drift above the exact optimum. The objective therefore uses the finest unit the frozen price
+# data needs to stay exact: prices carry 7 decimals and the 0.90 feed-in tariff adds an eighth, so
+# 0.1 kWh at 1e-8 USD/kWh is 1e-9 USD. Every tariff and cost coefficient is then an exact integer
+# and the declared unit in each record / the receipt config is the unit actually solved.
+CPSAT_OBJECTIVE_UNIT_USD = 1e-9
+CPSAT_APPROVED_COST_UNIT_USD = 1e-3
+CPSAT_NUM_SEARCH_WORKERS = 1
+CPSAT_RANDOM_SEED = 42
+CPSAT_RELATIVE_GAP_LIMIT = 1e-4
+CPSAT_OBJECTIVE_UNIT_NOTE = (
+    "CP-SAT solves in 1e-9 USD objective units, not the approved 1e-3 millidollar unit. At 1e-3 "
+    "the 0.056-0.093 USD/kWh tariff coefficients are only 5-10 md per 0.1 kWh unit, so integer "
+    "rounding is up to 0.5 md (up to 10% relative), which exceeds the 0.50% certification target "
+    "and can move the model bound off the exact optimum. 1e-9 USD is the coarsest unit that keeps "
+    "every tariff (7 decimals, 0.90 feed-in adds one more) and cost coefficient exact, so the "
+    "solved objective equals the exact objective and the bound stays valid."
+)
+CERTIFIED_GAP_REL_TOL = 1e-9
+
 BASE_MMG_SEED = 20261230
+
+_HIGHS_STATUS_NAMES = {
+    0: "OPTIMAL",
+    1: "TIME_LIMIT",
+    2: "INFEASIBLE",
+    3: "UNBOUNDED",
+    4: "ERROR",
+}
 
 
 @dataclass(frozen=True)
@@ -96,9 +264,11 @@ class MMGUCInstance:
     ren_kw: np.ndarray  # shape (M, T)
     price_buy: np.ndarray  # shape (T,) USD/kWh
     price_sell: np.ndarray  # shape (T,) USD/kWh
-    fault_mask: np.ndarray  # shape (T,) bool
-    feeder_cap_kw: np.ndarray  # shape (T,) kW (0 during fault)
-    reserve_req_kw: np.ndarray  # shape (T,) kW (positive during fault)
+    fault_mask: np.ndarray  # shape (T,) bool (islanding windows)
+    peak_mask: np.ndarray  # shape (T,) bool (pre-committed peak hours)
+    feeder_cap_kw: np.ndarray  # shape (T,) kW (0 during fault, 0.55x peak-hours)
+    reserve_req_kw: np.ndarray  # shape (T,) kW (0.15 * gross load during fault)
+    peak_net_load_kw: np.ndarray  # shape (M,) kW per-microgrid peak positive net load
     es_kwh: np.ndarray  # shape (M,)
     pmax_batt_kw: np.ndarray  # shape (M,)
     eta_ch: float
@@ -118,6 +288,122 @@ class MMGUCInstance:
     min_up_hours: int
     min_down_hours: int
     tie_limit_kw: float
+
+
+def _validate_segment_count(n_pwl_segments: Any) -> int:
+    if isinstance(n_pwl_segments, bool) or not isinstance(n_pwl_segments, int):
+        raise ValueError(f"n_pwl_segments must be an int, got {n_pwl_segments!r}")
+    if not PWL_SEGMENT_RANGE[0] <= n_pwl_segments <= PWL_SEGMENT_RANGE[1]:
+        raise ValueError(
+            f"n_pwl_segments must be in [{PWL_SEGMENT_RANGE[0]}, {PWL_SEGMENT_RANGE[1]}], "
+            f"got {n_pwl_segments!r}"
+        )
+    return n_pwl_segments
+
+
+def pwl_max_error_usd_per_hour(dg_a: float, dg_min_kw: float, dg_max_kw: float, n_segments: int) -> float:
+    """Exact worst-case tangent-envelope underestimate of ``dg_a * p**2`` per generator-hour.
+
+    A tangent (supporting hyperplane) at ``x_s`` underestimates ``a * x**2`` by ``a * (x - x_s)**2``.
+    With ``S`` evenly spaced cut points the half-width is ``h/2`` with ``h = (max - min) / S``, so
+    the maximum underestimate is ``a * h**2 / 4``.
+    """
+    if n_segments < 1:
+        raise ValueError(f"n_segments must be >= 1, got {n_segments!r}")
+    width = (float(dg_max_kw) - float(dg_min_kw)) / float(n_segments)
+    return float(dg_a) * width * width / 4.0
+
+
+def pwl_max_error_bound_usd(inst: MMGUCInstance, n_segments: int) -> float:
+    """Analytic bound on the total PWL underestimate over the whole MMG-UC horizon."""
+    per_hour = sum(
+        pwl_max_error_usd_per_hour(inst.dg_a[m], inst.dg_min_kw[m], inst.dg_max_kw[m], n_segments)
+        for m in range(inst.n_microgrids)
+    )
+    return float(per_hour * inst.horizon_hours)
+
+
+def certified_gap(
+    exact_cost_usd: float | None,
+    best_bound_usd: float | None,
+    *,
+    rel_tol: float = CERTIFIED_GAP_REL_TOL,
+) -> tuple[float | None, str]:
+    """Certified nonlinear gap in percent plus a status string; fails closed.
+
+    Returns ``(gap_pct, status)`` where ``status`` is ``"certified"`` or one of
+    ``"no_incumbent"``, ``"missing_bound"``, ``"invalid_bound"`` (bound above the exact incumbent
+    beyond ``rel_tol``). A gap is only produced when both an exact incumbent cost and a usable
+    dual / best bound exist and the bound is a valid lower bound within numeric tolerance; the
+    incumbent objective is never used as a substitute for a missing bound and the gap is never
+    clamped up from a violated dual.
+    """
+    if exact_cost_usd is None or not math.isfinite(float(exact_cost_usd)):
+        return None, "no_incumbent"
+    if best_bound_usd is None or not math.isfinite(float(best_bound_usd)):
+        return None, "missing_bound"
+    exact = float(exact_cost_usd)
+    bound = float(best_bound_usd)
+    scale = max(abs(exact), 1e-9)
+    if bound - exact > rel_tol * scale:
+        return None, "invalid_bound"
+    slack = max(0.0, exact - bound)
+    return float(slack / scale * 100.0), "certified"
+
+
+def cpsat_tariff_quantization(
+    price_buy: np.ndarray,
+    *,
+    unit_usd: float = CPSAT_OBJECTIVE_UNIT_USD,
+    power_unit_kw: float = CPSAT_POWER_UNIT_KW,
+) -> dict[str, float]:
+    """Worst relative quantization of the tariff coefficient at a given objective unit.
+
+    A grid-import coefficient is ``price * power_unit_kw / unit_usd`` objective units per
+    ``power_unit_kw`` kWh purchased and is rounded to an integer, so the worst relative error is
+    ``0.5 / round(price * power_unit_kw / unit_usd)``.
+    """
+    prices = np.asarray(price_buy, dtype=np.float64)
+    coef = np.rint(prices * float(power_unit_kw) / float(unit_usd))
+    worst = 0.0
+    for value in coef:
+        if value > 0.0:
+            worst = max(worst, 0.5 / float(value))
+    return {
+        "unit_usd": float(unit_usd),
+        "min_coefficient_units": float(np.min(coef)),
+        "max_coefficient_units": float(np.max(coef)),
+        "max_relative_quantization": float(worst),
+    }
+
+
+def _peak_hour_mask(
+    load_kw: np.ndarray,
+    ren_kw: np.ndarray,
+    fault_mask: np.ndarray,
+    frac: float = PEAK_HOUR_NET_LOAD_FRAC,
+) -> np.ndarray:
+    """Pre-committed peak hours, evaluated per calendar day.
+
+    Within each day the grid-connected hours whose aggregate positive net load
+    ``N_t = sum_m max(0, load - ren)`` is at least ``frac`` of that day's maximum grid-connected
+    ``N_t`` are peak hours. Because the day maximum itself qualifies, every non-fault day has at
+    least one peak hour at any horizon length (a single horizon-wide threshold could leave whole
+    days without peak hours at T=72/168).
+    """
+    net = np.sum(np.maximum(0.0, load_kw - ren_kw), axis=0)
+    horizon = net.shape[0]
+    mask = np.zeros(horizon, dtype=bool)
+    for start in range(0, horizon, 24):
+        stop = min(start + 24, horizon)
+        eligible = ~fault_mask[start:stop]
+        if not np.any(eligible):
+            continue
+        reference = float(np.max(net[start:stop][eligible]))
+        if reference <= 0.0:
+            continue
+        mask[start:stop] = eligible & (net[start:stop] >= frac * reference - 1e-12)
+    return mask
 
 
 def generate_mmg_uc_instance(
@@ -152,8 +438,8 @@ def generate_mmg_uc_instance(
     load_kw = np.empty((n_microgrids, horizon_hours), dtype=np.float64)
     ren_kw = np.empty((n_microgrids, horizon_hours), dtype=np.float64)
     for m in range(n_microgrids):
-        m_load_scale = float(rng.uniform(0.75, 1.05))
-        m_ren_scale = float(rng.uniform(0.75, 1.20))
+        m_load_scale = float(rng.uniform(*LOAD_SCALE_RANGE))
+        m_ren_scale = float(rng.uniform(*REN_SCALE_RANGE))
         shift = int(rng.integers(-1, 2))
         rolled_load = np.roll(base_load, shift)
         rolled_ren = np.roll(base_ren, shift)
@@ -178,27 +464,69 @@ def generate_mmg_uc_instance(
             # Alternating afternoon/evening 4-hour outage (0-based 14..17)
             fault_mask[24 * d + 14 : 24 * d + 18] = True
 
-    peak_agg_load = float(np.max(np.sum(load_kw, axis=0)))
-    feeder_cap_kw = np.where(fault_mask, 0.0, np.round(FEEDER_CAP_LOAD_FRAC * peak_agg_load, 1))
+    peak_mask = _peak_hour_mask(load_kw, ren_kw, fault_mask)
 
-    agg_net_pos = np.maximum(0.0, np.sum(load_kw - ren_kw, axis=0))
-    reserve_req_kw = np.where(fault_mask, np.round(SPINNING_RESERVE_FRAC * agg_net_pos, 1), 0.0)
+    net_nonfault = np.where(fault_mask[None, :], 0.0, np.maximum(0.0, load_kw - ren_kw))
+    peak_net_load_kw = np.max(net_nonfault, axis=1) if horizon_hours else np.zeros(n_microgrids)
+    thermal_cap_kw = float(np.sum(peak_net_load_kw))
+    feeder_cap_kw = np.round(
+        np.where(
+            fault_mask,
+            0.0,
+            np.where(
+                peak_mask,
+                FEEDER_CAP_LOAD_FRAC * thermal_cap_kw,
+                FEEDER_CAP_OFFPEAK_FRAC * thermal_cap_kw,
+            ),
+        ),
+        1,
+    )
 
-    es_kwh = np.round(rng.uniform(140.0, 200.0, size=n_microgrids), 1)
-    pmax_batt_kw = np.round(0.18 * es_kwh, 1)
-    soc_init = np.round(rng.uniform(0.40, 0.60, size=n_microgrids), 2)
-    soc_end_min = np.full(n_microgrids, 0.20, dtype=np.float64)
+    # Requirement is the ceiling of 0.15 * sum_m load at 0.1 kW resolution, so HiGHS, CP-SAT
+    # (integer tenths) and the verifier all apply the identical, strictly conservative value.
+    gross_load_kw = np.sum(load_kw, axis=0)
+    reserve_req_kw = np.where(
+        fault_mask, np.ceil(SPINNING_RESERVE_FRAC * gross_load_kw * 10.0 - 1e-9) / 10.0, 0.0
+    )
+
+    es_kwh = np.round(rng.uniform(*BESS_KWH_RANGE, size=n_microgrids), 1)
+    pmax_batt_kw = np.round(BESS_POWER_FRAC * es_kwh, 1)
+    soc_init = np.round(rng.uniform(*SOC_INIT_RANGE, size=n_microgrids), 2)
+    soc_end_min = np.full(n_microgrids, SOC_END_MIN, dtype=np.float64)
 
     dg_a = np.round(rng.uniform(0.0008, 0.0011, size=n_microgrids), 6)
     dg_b = np.round(rng.uniform(0.019, 0.025, size=n_microgrids), 5)
     dg_c = np.round(rng.uniform(0.95, 1.35, size=n_microgrids), 3)
-    dg_min_kw = np.round(rng.uniform(25.0, 35.0, size=n_microgrids), 1)
-    # Guarantee strict islanded feasibility + spinning reserve headroom for every microgrid.
-    per_m_peak = np.max(load_kw, axis=1)
-    dg_max_kw = np.round(np.maximum(110.0, 1.20 * per_m_peak) + rng.uniform(0.0, 15.0, size=n_microgrids), 1)
-    dg_su_usd = np.round(rng.uniform(4.5, 8.5, size=n_microgrids), 2)
-    dg_sd_usd = np.round(rng.uniform(1.5, 3.0, size=n_microgrids), 2)
-    dg_ramp_kw = np.round(np.maximum(dg_min_kw, rng.uniform(35.0, 50.0, size=n_microgrids)), 1)
+    dg_min_kw = np.round(rng.uniform(*DG_MIN_KW_RANGE, size=n_microgrids), 1)
+    # Deterministic bounded resampling inside the approved [85, 115] kW range keeps every
+    # microgrid able to serve its own islanded net load with DG + battery at peak discharge, so a
+    # model-infeasible instance can never be mistaken for a classical solver bottleneck. The guard
+    # never leaves the approved range and never relaxes physics; it only redraws dg_max (same RNG
+    # stream, documented order) and raises if even the range maximum is insufficient.
+    islanded_need_kw = np.zeros(n_microgrids, dtype=np.float64)
+    if np.any(fault_mask):
+        net_at_fault = load_kw[:, fault_mask] - ren_kw[:, fault_mask]
+        islanded_need_kw = np.max(net_at_fault - pmax_batt_kw[:, None], axis=1)
+    dg_max_kw = np.empty(n_microgrids, dtype=np.float64)
+    for m in range(n_microgrids):
+        needed = float(islanded_need_kw[m])
+        if needed > DG_MAX_KW_RANGE[1] + 1e-9:
+            raise ValueError(
+                f"Microgrid {m} needs {needed:.1f} kW of DG output to stay islanded-feasible, "
+                f"above the approved DG maximum {DG_MAX_KW_RANGE[1]:.1f} kW"
+            )
+        drawn = np.round(rng.uniform(*DG_MAX_KW_RANGE), 1)
+        attempts = 0
+        while drawn < needed and attempts < 64:
+            drawn = np.round(rng.uniform(*DG_MAX_KW_RANGE), 1)
+            attempts += 1
+        if drawn < needed:
+            drawn = np.round(min(DG_MAX_KW_RANGE[1], needed), 1)
+        dg_max_kw[m] = drawn
+    dg_max_kw = np.minimum(np.maximum(dg_max_kw, np.round(dg_min_kw + 50.0, 1)), DG_MAX_KW_RANGE[1])
+    dg_su_usd = np.round(rng.uniform(*DG_STARTUP_USD_RANGE, size=n_microgrids), 2)
+    dg_sd_usd = np.round(rng.uniform(*DG_SHUTDOWN_USD_RANGE, size=n_microgrids), 2)
+    dg_ramp_kw = np.full(n_microgrids, DG_RAMP_KW, dtype=np.float64)
 
     return MMGUCInstance(
         n_microgrids=n_microgrids,
@@ -209,8 +537,10 @@ def generate_mmg_uc_instance(
         price_buy=price_buy,
         price_sell=price_sell,
         fault_mask=fault_mask,
+        peak_mask=peak_mask,
         feeder_cap_kw=feeder_cap_kw,
         reserve_req_kw=reserve_req_kw,
+        peak_net_load_kw=peak_net_load_kw,
         es_kwh=es_kwh,
         pmax_batt_kw=pmax_batt_kw,
         eta_ch=0.9,
@@ -227,10 +557,27 @@ def generate_mmg_uc_instance(
         dg_su_usd=dg_su_usd,
         dg_sd_usd=dg_sd_usd,
         dg_ramp_kw=dg_ramp_kw,
-        min_up_hours=3,
-        min_down_hours=2,
-        tie_limit_kw=150.0,
+        min_up_hours=MIN_UP_HOURS,
+        min_down_hours=MIN_DOWN_HOURS,
+        tie_limit_kw=TIE_LIMIT_KW,
     )
+
+
+def battery_discharge_availability_kw(
+    inst: MMGUCInstance, soc: np.ndarray, p_dis: np.ndarray
+) -> np.ndarray:
+    """Per-hour *additional* discharge headroom (shape (M, T)).
+
+    ``min(pmax_batt - p_dis, (soc - soc_min) * es * eta_dis)``: the power rating that is not
+    already being discharged this hour, capped by the energy stored above ``soc_min``. Because the
+    second term is floored at zero and ``p_dis <= pmax_batt`` is verified separately, the
+    availability can never be counted twice against the same kW of battery output.
+    """
+    soc = np.asarray(soc, dtype=np.float64)
+    p_dis = np.asarray(p_dis, dtype=np.float64)
+    energy_above_min_kwh = np.maximum(0.0, soc[:, :-1] - inst.soc_min) * inst.es_kwh[:, None]
+    power_headroom = np.maximum(0.0, inst.pmax_batt_kw[:, None] - p_dis)
+    return np.minimum(power_headroom, energy_above_min_kwh * inst.eta_dis)
 
 
 def verify_mmg_uc_solution(
@@ -309,6 +656,7 @@ def verify_mmg_uc_solution(
             max_viol = max(max_viol, (p_dg[m, t] - p_prev) - ru_lim, (p_prev - p_dg[m, t]) - rd_lim)
 
     # 2. Shared community bus balance, feeder capacity, and islanded spinning reserve.
+    dis_avail = battery_discharge_availability_kw(inst, soc, p_dis)
     for t in range(T):
         bus_bal = (p_grid_imp[t] - p_grid_exp[t]) - float(np.sum(p_tie_imp[:, t] - p_tie_exp[:, t]))
         max_viol = max(
@@ -320,7 +668,7 @@ def verify_mmg_uc_solution(
             p_grid_exp[t] - inst.feeder_cap_kw[t],
         )
         if inst.fault_mask[t]:
-            spin_avail = float(np.sum(inst.dg_max_kw * u[:, t] - p_dg[:, t]))
+            spin_avail = float(np.sum(inst.dg_max_kw * u[:, t] - p_dg[:, t])) + float(np.sum(dis_avail[:, t]))
             max_viol = max(max_viol, inst.reserve_req_kw[t] - spin_avail)
 
     if max_viol > tol:
@@ -346,14 +694,60 @@ def verify_mmg_uc_solution(
     }
 
 
+def _highs_failure_record(
+    inst: MMGUCInstance,
+    *,
+    status: int,
+    message: str,
+    n_vars: int,
+    n_binary_vars: int,
+    n_constraints: int,
+    n_pwl_segments: int,
+    build_time_s: float,
+    solve_time_s: float,
+    wall_time_s: float,
+    cpu_time_s: float,
+) -> dict[str, Any]:
+    """Structured non-solving HiGHS record: explicit nulls, never a pass."""
+    return {
+        "solver": "scipy_highs_milp",
+        "n_microgrids": inst.n_microgrids,
+        "horizon_hours": inst.horizon_hours,
+        "seed": inst.seed,
+        "status": int(status),
+        "status_name": _HIGHS_STATUS_NAMES.get(int(status), f"STATUS_{status}"),
+        "solver_message": str(message)[:300],
+        "optimal": False,
+        "has_incumbent": False,
+        "n_vars": int(n_vars),
+        "n_binary_vars": int(n_binary_vars),
+        "n_constraints": int(n_constraints),
+        "n_pwl_segments": int(n_pwl_segments),
+        "milp_objective_usd": None,
+        "mip_dual_bound_usd": None,
+        "solver_mip_gap_pct": None,
+        "exact_nonlinear_cost_usd": None,
+        "certified_nonlinear_gap_pct": None,
+        "certification_status": "no_incumbent",
+        "pwl_approximation_gap_usd": None,
+        "pwl_error_bound_usd": float(pwl_max_error_bound_usd(inst, n_pwl_segments)),
+        "max_constraint_violation": None,
+        "build_time_s": float(build_time_s),
+        "solve_time_s": float(solve_time_s),
+        "wall_time_s": float(wall_time_s),
+        "cpu_time_s": float(cpu_time_s),
+    }
+
+
 def solve_mmg_uc_highs(
     inst: MMGUCInstance,
     *,
     time_limit_s: float = 60.0,
     mip_rel_gap: float = 1e-4,
-    n_pwl_segments: int = 12,
+    n_pwl_segments: int = MMG_PWL_SEGMENTS,
 ) -> dict[str, Any]:
-    """Solve coupled MMG-UC via sparse SciPy HiGHS MILP (single-threaded)."""
+    """Solve coupled MMG-UC via sparse SciPy HiGHS MILP (single-threaded, fixed seed)."""
+    _validate_segment_count(n_pwl_segments)
     t_wall0 = time.perf_counter()
     t_cpu0 = time.process_time()
 
@@ -362,13 +756,14 @@ def solve_mmg_uc_highs(
     M_T1 = M * (T + 1)
 
     # Variable blocks:
-    # soc (M*(T+1)), p_ch (MT), p_dis (MT), p_dg (MT), p_curt (MT),
+    # soc (M*(T+1)), p_ch (MT), p_dis (MT), p_dis_avail (MT), p_dg (MT), p_curt (MT),
     # p_tie_imp (MT), p_tie_exp (MT), q_dg (MT), u (MT), v (MT), w (MT), z_ch (MT),
     # p_grid_imp (T), p_grid_exp (T)
     off_soc = 0
     off_ch = off_soc + M_T1
     off_dis = off_ch + MT
-    off_dg = off_dis + MT
+    off_avail = off_dis + MT
+    off_dg = off_avail + MT
     off_curt = off_dg + MT
     off_timp = off_curt + MT
     off_texp = off_timp + MT
@@ -402,8 +797,10 @@ def solve_mmg_uc_highs(
         sl = slice(m * T, (m + 1) * T)
         ub[off_ch + sl.start : off_ch + sl.stop] = float(inst.pmax_batt_kw[m])
         ub[off_dis + sl.start : off_dis + sl.stop] = float(inst.pmax_batt_kw[m])
+        ub[off_avail + sl.start : off_avail + sl.stop] = float(inst.pmax_batt_kw[m])
         ub[off_dg + sl.start : off_dg + sl.stop] = float(inst.dg_max_kw[m])
-        ub[off_curt + sl.start : off_curt + sl.stop] = float(inst.dg_max_kw[m] + inst.tie_limit_kw + 150.0)
+        curb = inst.ren_kw[m] + float(inst.dg_max_kw[m]) + inst.tie_limit_kw
+        ub[off_curt + sl.start : off_curt + sl.stop] = np.maximum(0.0, curb)
         ub[off_timp + sl.start : off_timp + sl.stop] = inst.tie_limit_kw
         ub[off_texp + sl.start : off_texp + sl.stop] = inst.tie_limit_kw
         ub[off_q + sl.start : off_q + sl.stop] = float(inst.dg_a[m] * inst.dg_max_kw[m] ** 2 + 1.0)
@@ -451,6 +848,7 @@ def solve_mmg_uc_highs(
         for t in range(T):
             i_ch = _mt_idx(off_ch, m, t)
             i_dis = _mt_idx(off_dis, m, t)
+            i_avail = _mt_idx(off_avail, m, t)
             i_dg = _mt_idx(off_dg, m, t)
             i_curt = _mt_idx(off_curt, m, t)
             i_timp = _mt_idx(off_timp, m, t)
@@ -477,6 +875,15 @@ def solve_mmg_uc_highs(
             # Charge/discharge exclusivity
             _add_row(((i_ch, 1.0), (i_z, -pmax_b)), -np.inf, 0.0)
             _add_row(((i_dis, 1.0), (i_z, pmax_b)), -np.inf, pmax_b)
+            # Extra discharge headroom, never double counted:
+            #   p_dis_avail <= pmax_batt - p_dis   and
+            #   p_dis_avail <= (soc - soc_min) * es * eta_dis
+            _add_row(((i_avail, 1.0), (i_dis, 1.0)), -np.inf, pmax_b)
+            _add_row(
+                ((i_avail, 1.0), (_s_idx(m, t), -es_m * inst.eta_dis)),
+                -np.inf,
+                -es_m * inst.eta_dis * inst.soc_min,
+            )
             # DG output bounds
             _add_row(((i_dg, 1.0), (i_u, -dg_min)), 0.0, np.inf)
             _add_row(((i_dg, 1.0), (i_u, -dg_max)), -np.inf, 0.0)
@@ -523,21 +930,49 @@ def solve_mmg_uc_highs(
             for m in range(M):
                 res_entries.append((_mt_idx(off_u, m, t), float(inst.dg_max_kw[m])))
                 res_entries.append((_mt_idx(off_dg, m, t), -1.0))
+                res_entries.append((_mt_idx(off_avail, m, t), 1.0))
             _add_row(res_entries, float(inst.reserve_req_kw[t]), np.inf)
 
     mat = csc_matrix((vals, (rows, cols)), shape=(len(con_lb), n_vars), dtype=np.float64)
-    res = milp(
-        c=c_obj,
-        integrality=integrality,
-        bounds=Bounds(lb, ub),
-        constraints=LinearConstraint(mat, np.asarray(con_lb), np.asarray(con_ub)),
-        options={"time_limit": float(time_limit_s), "mip_rel_gap": float(mip_rel_gap), "presolve": True},
-    )
+    build_s = float(time.perf_counter() - t_wall0)
+
+    # ``threads`` and ``random_seed`` are not first-class SciPy options; SciPy forwards unknown
+    # keys to HiGHS verbatim with a RuntimeWarning (verified against SciPy 1.11.4).
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Unrecognized options detected", category=RuntimeWarning)
+        t_solve0 = time.perf_counter()
+        res = milp(
+            c=c_obj,
+            integrality=integrality,
+            bounds=Bounds(lb, ub),
+            constraints=LinearConstraint(mat, np.asarray(con_lb), np.asarray(con_ub)),
+            options={
+                "time_limit": float(time_limit_s),
+                "mip_rel_gap": float(mip_rel_gap),
+                "presolve": True,
+                "threads": 1,
+                "random_seed": 0,
+            },
+        )
+        solve_s = float(time.perf_counter() - t_solve0)
     wall_s = float(time.perf_counter() - t_wall0)
     cpu_s = float(time.process_time() - t_cpu0)
 
+    n_binary = int(np.sum(integrality == 1))
     if res.x is None:
-        raise RuntimeError(f"HiGHS MMG-UC returned no primal solution: status={res.status}, msg={res.message}")
+        return _highs_failure_record(
+            inst,
+            status=int(res.status),
+            message=str(res.message),
+            n_vars=n_vars,
+            n_binary_vars=n_binary,
+            n_constraints=len(con_lb),
+            n_pwl_segments=n_pwl_segments,
+            build_time_s=build_s,
+            solve_time_s=solve_s,
+            wall_time_s=wall_s,
+            cpu_time_s=cpu_s,
+        )
 
     x = res.x
     sol_arrays = {
@@ -556,44 +991,116 @@ def solve_mmg_uc_highs(
     }
     audit = verify_mmg_uc_solution(inst, sol_arrays)
     mip_obj = float(res.fun)
-    mip_lb = float(getattr(res, "mip_dual_bound", mip_obj))
-    mip_gap = float(getattr(res, "mip_gap", max(0.0, mip_obj - mip_lb) / max(1.0, abs(mip_obj))))
-    exact_rel_gap = max(0.0, audit["exact_nonlinear_cost_usd"] - mip_lb) / max(1.0, abs(audit["exact_nonlinear_cost_usd"]))
+    # No substitution: a missing dual bound stays missing and fails the gap criterion.
+    raw_bound = getattr(res, "mip_dual_bound", None)
+    mip_lb = None if raw_bound is None else float(raw_bound)
+    raw_gap = getattr(res, "mip_gap", None)
+    raw_gap_pct = None if raw_gap is None else float(raw_gap) * 100.0
+    exact_cost = float(audit["exact_nonlinear_cost_usd"])
+    gap_pct, certification_status = certified_gap(exact_cost, mip_lb)
 
     return {
         "solver": "scipy_highs_milp",
         "n_microgrids": M,
         "horizon_hours": T,
         "seed": inst.seed,
-        "n_vars": n_vars,
-        "n_binary_vars": int(np.sum(integrality == 1)),
-        "n_constraints": len(con_lb),
         "status": int(res.status),
-        "optimal": bool(res.success),
+        "status_name": _HIGHS_STATUS_NAMES.get(int(res.status), f"STATUS_{res.status}"),
+        "solver_message": str(res.message)[:300],
+        "optimal": bool(int(res.status) == 0),
+        "has_incumbent": True,
+        "n_vars": n_vars,
+        "n_binary_vars": n_binary,
+        "n_constraints": len(con_lb),
+        "n_pwl_segments": int(n_pwl_segments),
         "milp_objective_usd": mip_obj,
         "mip_dual_bound_usd": mip_lb,
-        "mip_rel_gap_pct": float(mip_gap * 100.0),
-        "exact_nonlinear_cost_usd": audit["exact_nonlinear_cost_usd"],
-        "certified_nonlinear_gap_pct": float(exact_rel_gap * 100.0),
-        "max_constraint_violation": audit["max_constraint_violation"],
+        "solver_mip_gap_pct": raw_gap_pct,
+        "exact_nonlinear_cost_usd": exact_cost,
+        "certified_nonlinear_gap_pct": gap_pct,
+        "certification_status": certification_status,
+        "pwl_approximation_gap_usd": float(exact_cost - mip_obj),
+        "pwl_error_bound_usd": float(pwl_max_error_bound_usd(inst, n_pwl_segments)),
+        "max_constraint_violation": float(audit["max_constraint_violation"]),
+        "build_time_s": build_s,
+        "solve_time_s": solve_s,
         "wall_time_s": wall_s,
         "cpu_time_s": cpu_s,
     }
+
+
+def _cpsat_failure_record(
+    inst: MMGUCInstance,
+    *,
+    status_name: str,
+    n_pwl_segments: int,
+    best_bound_usd: float | None,
+    build_time_s: float,
+    solve_time_s: float,
+    wall_time_s: float,
+    cpu_time_s: float,
+    num_branches: int,
+    num_conflicts: int,
+) -> dict[str, Any]:
+    """Structured non-solving CP-SAT record: explicit nulls, never a pass."""
+    return {
+        "solver": "ortools_cpsat",
+        "n_microgrids": inst.n_microgrids,
+        "horizon_hours": inst.horizon_hours,
+        "seed": inst.seed,
+        "status": status_name,
+        "optimal": False,
+        "has_incumbent": False,
+        "n_pwl_segments": int(n_pwl_segments),
+        "power_unit_kw": float(CPSAT_POWER_UNIT_KW),
+        "objective_unit_usd": float(CPSAT_OBJECTIVE_UNIT_USD),
+        "scaled_objective_usd": None,
+        "best_bound_usd": best_bound_usd,
+        "solver_mip_gap_pct": None,
+        "exact_nonlinear_cost_usd": None,
+        "certified_nonlinear_gap_pct": None,
+        "certification_status": "no_incumbent",
+        "pwl_error_bound_usd": float(pwl_max_error_bound_usd(inst, n_pwl_segments)),
+        "max_constraint_violation": None,
+        "build_time_s": float(build_time_s),
+        "solve_time_s": float(solve_time_s),
+        "wall_time_s": float(wall_time_s),
+        "cpu_time_s": float(cpu_time_s),
+        "num_branches": int(num_branches),
+        "num_conflicts": int(num_conflicts),
+    }
+
+
+def build_cpsat_solver(time_limit_s: float = 60.0) -> cp_model.CpSolver:
+    """Configured single-worker CP-SAT solver (approved deterministic settings)."""
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = float(time_limit_s)
+    solver.parameters.num_search_workers = CPSAT_NUM_SEARCH_WORKERS
+    solver.parameters.random_seed = CPSAT_RANDOM_SEED
+    solver.parameters.relative_gap_limit = CPSAT_RELATIVE_GAP_LIMIT
+    return solver
 
 
 def solve_mmg_uc_cpsat(
     inst: MMGUCInstance,
     *,
     time_limit_s: float = 60.0,
-    n_pwl_segments: int = 12,
+    n_pwl_segments: int = MMG_PWL_SEGMENTS,
 ) -> dict[str, Any]:
-    """Integer-scaled (0.1 kW, 1e-5 USD) OR-Tools CP-SAT cross-check for coupled MMG-UC."""
+    """Integer-scaled (0.1 kW, 1e-9 USD objective units) single-worker OR-Tools CP-SAT cross-check.
+
+    The approved 1e-3 USD unit would quantize the 0.056-0.093 USD/kWh tariffs to 5-10 md per
+    0.1 kWh step (up to 10% coefficient error), so this solver declares and uses the exact
+    ``CPSAT_OBJECTIVE_UNIT_USD`` unit instead.
+    """
+    _validate_segment_count(n_pwl_segments)
     t_wall0 = time.perf_counter()
     t_cpu0 = time.process_time()
 
     M, T = inst.n_microgrids, inst.horizon_hours
-    scale_kw = 10  # 0.1 kW units
-    scale_usd = 100_000  # 1e-5 USD objective units (< 0.05% tariff rounding error)
+    scale_kw = int(round(1.0 / CPSAT_POWER_UNIT_KW))  # 10 -> 0.1 kW units
+    # Objective units per USD, i.e. exactly the declared CPSAT_OBJECTIVE_UNIT_USD.
+    scale_usd = int(round(1.0 / CPSAT_OBJECTIVE_UNIT_USD))
     # Multiply SOC dynamics by 90 * scale_kw so eta_ch=0.9 (81/90) and 1/eta_dis=10/9 (100/90) are exact ints.
     eta_ch_num = 81  # 0.9 * 90
     eta_dis_inv_num = 100  # (1 / 0.9) * 90
@@ -604,6 +1111,7 @@ def solve_mmg_uc_cpsat(
     soc_v: list[list[cp_model.IntVar]] = []
     p_ch_v: list[list[cp_model.IntVar]] = []
     p_dis_v: list[list[cp_model.IntVar]] = []
+    p_avail_v: list[list[cp_model.IntVar]] = []
     p_dg_v: list[list[cp_model.IntVar]] = []
     p_curt_v: list[list[cp_model.IntVar]] = []
     p_timp_v: list[list[cp_model.IntVar]] = []
@@ -643,8 +1151,13 @@ def solve_mmg_uc_cpsat(
         dg_max = int(round(float(inst.dg_max_kw[m]) * scale_kw))
         ramp = int(round(float(inst.dg_ramp_kw[m]) * scale_kw))
         su_ramp = max(dg_min, ramp)
-        curt_max = dg_max + tie_max + 1500
         q_max = int(math.ceil((float(inst.dg_a[m]) * float(inst.dg_max_kw[m]) ** 2 + 1.0) * scale_usd))
+        # Extra discharge headroom above what is already discharged this hour. s_row stores
+        # energy in 1/900 kWh units (es * scale_kw * soc_denom = es * 900), while av is in
+        # 0.1 kW (0.1 kWh/h = 90 energy units): 90 * av <= eta_dis * (s_row - soc_min * es * 900).
+        # With the model's fixed eta_dis = 0.9 this is exactly
+        #   100 * av <= s_row - soc_min * es * 900, plus av + p_dis <= pmax.
+        avail_offset = int(round(float(inst.es_kwh[m]) * scale_kw * soc_denom * inst.soc_min))
 
         s_row = [model.new_int_var(e_init, e_init, f"e_{m}_0")]
         for t in range(1, T):
@@ -652,7 +1165,7 @@ def solve_mmg_uc_cpsat(
         s_row.append(model.new_int_var(e_end_min, e_max, f"e_{m}_{T}"))
         soc_v.append(s_row)
 
-        ch_row, dis_row, dg_row, curt_row = [], [], [], []
+        ch_row, dis_row, av_row, dg_row, curt_row = [], [], [], [], []
         timp_row, texp_row, q_row = [], [], []
         u_row, v_row, w_row, z_row = [], [], [], []
 
@@ -666,7 +1179,9 @@ def solve_mmg_uc_cpsat(
         for t in range(T):
             ch = model.new_int_var(0, pmax_b, f"ch_{m}_{t}")
             dis = model.new_int_var(0, pmax_b, f"dis_{m}_{t}")
+            av = model.new_int_var(0, pmax_b, f"av_{m}_{t}")
             dg = model.new_int_var(0, dg_max, f"dg_{m}_{t}")
+            curt_max = int(round(max(0.0, float(inst.ren_kw[m, t]) + float(inst.dg_max_kw[m])) * scale_kw)) + tie_max
             curt = model.new_int_var(0, curt_max, f"curt_{m}_{t}")
             timp = model.new_int_var(0, tie_max, f"timp_{m}_{t}")
             texp = model.new_int_var(0, tie_max, f"texp_{m}_{t}")
@@ -678,6 +1193,7 @@ def solve_mmg_uc_cpsat(
 
             ch_row.append(ch)
             dis_row.append(dis)
+            av_row.append(av)
             dg_row.append(dg)
             curt_row.append(curt)
             timp_row.append(timp)
@@ -693,6 +1209,8 @@ def solve_mmg_uc_cpsat(
             model.add(s_row[t + 1] - s_row[t] == eta_ch_num * ch - eta_dis_inv_num * dis)
             model.add(ch <= pmax_b * z)
             model.add(dis <= pmax_b * (1 - z))
+            model.add(100 * av <= s_row[t] - avail_offset)
+            model.add(av + dis <= pmax_b)
             model.add(dg >= dg_min * u)
             model.add(dg <= dg_max * u)
             if t == 0:
@@ -710,16 +1228,18 @@ def solve_mmg_uc_cpsat(
             model.add(sum(w_row[t0_dn : t + 1]) <= 1 - u)
 
             for x_s in pwl_pts:
-                # q_millidollars >= (2*a*x_s * 1000 / 10) * dg_tenths - (a*x_s^2 * 1000) * u
-                # Scale by 10 to preserve sub-millidollar slope precision.
-                slope_10 = int(round(2.0 * dg_a * float(x_s) * scale_usd))
-                inter_10 = int(round(dg_a * float(x_s) * float(x_s) * scale_usd * 10))
+                # Scale the row by 10 for sub-unit slope precision, and round in the direction that
+                # can only lower the right-hand side (slope floored, intercept ceiled) so the
+                # epigraph remains a valid lower bound of dg_a * p^2 after integer rounding.
+                slope_10 = int(math.floor(2.0 * dg_a * float(x_s) * scale_usd))
+                inter_10 = int(math.ceil(dg_a * float(x_s) * float(x_s) * scale_usd * 10))
                 model.add(10 * q >= slope_10 * dg - inter_10 * u)
 
             obj_terms.extend((c_b * dg, q, c_c * u, c_su * v, c_sd * w))
 
         p_ch_v.append(ch_row)
         p_dis_v.append(dis_row)
+        p_avail_v.append(av_row)
         p_dg_v.append(dg_row)
         p_curt_v.append(curt_row)
         p_timp_v.append(timp_row)
@@ -736,53 +1256,40 @@ def solve_mmg_uc_cpsat(
             req_i = int(math.ceil(float(inst.reserve_req_kw[t]) * scale_kw - 1e-9))
             model.add(
                 sum(int(round(float(inst.dg_max_kw[m]) * scale_kw)) * u_v[m][t] - p_dg_v[m][t] for m in range(M))
+                + sum(p_avail_v[m][t] for m in range(M))
                 >= req_i
             )
 
     model.minimize(sum(obj_terms))
+    build_s = float(time.perf_counter() - t_wall0)
 
-    solver = cp_model.CpSolver()
-    # Proven deterministic configuration: one worker starves the search and returns UNKNOWN
-    # on M >= 4, so use 8 workers with interleaved search (repeatable across runs) and a
-    # 1e-4 relative gap limit that already certifies the 0.5% gate target.
-    solver.parameters.max_time_in_seconds = float(time_limit_s)
-    solver.parameters.num_search_workers = 8
-    solver.parameters.interleave_search = True
-    solver.parameters.random_seed = 42
-    solver.parameters.relative_gap_limit = 1e-4
-
+    solver = build_cpsat_solver(time_limit_s)
+    t_solve0 = time.perf_counter()
     status = solver.solve(model)
+    solve_s = float(time.perf_counter() - t_solve0)
     wall_s = float(time.perf_counter() - t_wall0)
     cpu_s = float(time.process_time() - t_cpu0)
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        if status == cp_model.UNKNOWN:
-            # No incumbent: keep the sweep alive and report a non-solved record instead of raising.
-            best_bound_usd: float | None = None
-            try:
-                candidate_bound = float(solver.best_objective_bound) / scale_usd
-            except (AttributeError, RuntimeError, ValueError):
-                candidate_bound = math.nan
-            if math.isfinite(candidate_bound):
-                best_bound_usd = candidate_bound
-            return {
-                "solver": "ortools_cpsat",
-                "n_microgrids": M,
-                "horizon_hours": T,
-                "seed": inst.seed,
-                "status": solver.status_name(status),
-                "optimal": False,
-                "scaled_objective_usd": None,
-                "best_bound_usd": best_bound_usd,
-                "mip_rel_gap_pct": None,
-                "exact_nonlinear_cost_usd": None,
-                "max_constraint_violation": None,
-                "wall_time_s": wall_s,
-                "cpu_time_s": cpu_s,
-                "num_branches": int(solver.num_branches),
-                "num_conflicts": int(solver.num_conflicts),
-            }
-        raise RuntimeError(f"CP-SAT MMG-UC failed: status={solver.status_name(status)}")
+        best_bound_usd: float | None = None
+        try:
+            candidate_bound = float(solver.best_objective_bound) / scale_usd
+        except (AttributeError, RuntimeError, ValueError):
+            candidate_bound = math.nan
+        if math.isfinite(candidate_bound):
+            best_bound_usd = candidate_bound
+        return _cpsat_failure_record(
+            inst,
+            status_name=solver.status_name(status),
+            n_pwl_segments=n_pwl_segments,
+            best_bound_usd=best_bound_usd,
+            build_time_s=build_s,
+            solve_time_s=solve_s,
+            wall_time_s=wall_s,
+            cpu_time_s=cpu_s,
+            num_branches=int(solver.num_branches),
+            num_conflicts=int(solver.num_conflicts),
+        )
 
     soc_arr = np.empty((M, T + 1), dtype=np.float64)
     p_ch_arr = np.empty((M, T), dtype=np.float64)
@@ -826,8 +1333,10 @@ def solve_mmg_uc_cpsat(
     }
     audit = verify_mmg_uc_solution(inst, sol_arrays, tol=1e-3)
     obj_usd = float(solver.objective_value) / scale_usd
-    bound_usd = float(solver.best_objective_bound) / scale_usd
-    gap_pct = max(0.0, obj_usd - bound_usd) / max(1.0, abs(obj_usd)) * 100.0
+    raw_bound = solver.best_objective_bound
+    bound_usd = float(raw_bound) / scale_usd if raw_bound is not None else None
+    exact_cost = float(audit["exact_nonlinear_cost_usd"])
+    gap_pct, certification_status = certified_gap(exact_cost, bound_usd)
 
     return {
         "solver": "ortools_cpsat",
@@ -836,11 +1345,27 @@ def solve_mmg_uc_cpsat(
         "seed": inst.seed,
         "status": solver.status_name(status),
         "optimal": bool(status == cp_model.OPTIMAL),
+        "has_incumbent": True,
+        "n_pwl_segments": int(n_pwl_segments),
+        "power_unit_kw": float(CPSAT_POWER_UNIT_KW),
+        "objective_unit_usd": float(CPSAT_OBJECTIVE_UNIT_USD),
         "scaled_objective_usd": obj_usd,
         "best_bound_usd": bound_usd,
-        "mip_rel_gap_pct": float(gap_pct),
-        "exact_nonlinear_cost_usd": audit["exact_nonlinear_cost_usd"],
-        "max_constraint_violation": audit["max_constraint_violation"],
+        "solver_mip_gap_pct": (
+            None
+            if (bound_usd is None or obj_usd <= 0.0)
+            else float(max(0.0, (obj_usd - bound_usd) / max(abs(obj_usd), 1e-9)) * 100.0)
+        ),
+        "exact_nonlinear_cost_usd": exact_cost,
+        "certified_nonlinear_gap_pct": gap_pct,
+        "certification_status": certification_status,
+        "pwl_approximation_gap_usd": float(exact_cost - obj_usd),
+        "pwl_error_bound_usd": float(pwl_max_error_bound_usd(inst, n_pwl_segments)),
+        "max_constraint_violation": float(audit["max_constraint_violation"]),
+        "build_time_s": build_s,
+        "solve_time_s": solve_s,
         "wall_time_s": wall_s,
         "cpu_time_s": cpu_s,
+        "num_branches": int(solver.num_branches),
+        "num_conflicts": int(solver.num_conflicts),
     }
