@@ -1290,7 +1290,8 @@ def evaluate_gate(single_section: dict[str, Any], mmg_section: dict[str, Any]) -
         f"{GATE_TIME_LIMIT_S:.1f} s in both MILP modes; "
         f"{instances_meeting}/{instances_total} MMG-UC instances meet the target under at least one "
         f"scheduled solver; {len(instance_escalations)} MMG-UC instance(s) miss it under every "
-        f"scheduled solver; {len(strict_unsolved_runs)} failing solver run(s) recorded."
+        f"scheduled solver ({len(strict_unsolved_runs)} strict-unsolved run(s) recorded); "
+        f"{len(failing_solver_runs)} failing solver run(s) recorded."
     )
     return {
         "gate_definition": GATE_DEFINITION,
