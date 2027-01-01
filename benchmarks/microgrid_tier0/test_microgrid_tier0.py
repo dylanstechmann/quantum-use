@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Pre-receipt tests for the MICROGRID-TIER0 benchmark (data, DP/MILP parity, MMG-UC, guards).
+"""Pre-receipt and frozen-receipt tests for the MICROGRID-TIER0 benchmark.
 
-Runs the frozen checks that must pass before the Tier-0 receipt is generated:
-upstream DP parity against the committed 51-point references, single-microgrid MILP
-parity/ordering, coupled MMG-UC generation and verifier rejection, HiGHS/CP-SAT
-cross-solver agreement, and the runner's path/integrity guards.
+Pre-receipt checks cover the frozen data and upstream DP parity against the committed
+51-point references, single-microgrid MILP parity/ordering, coupled MMG-UC generation
+and verifier rejection, HiGHS/CP-SAT cross-solver agreement, and the runner's
+path/integrity guards.
+
+Frozen-receipt checks pin ``results.json`` by SHA-256 and canonical bytes, verify its
+provenance, config constants, gate outcome, and rendered review-note tables, exercise
+``runner.main(["--verify-receipt", ...])`` against the frozen, tampered, and malformed
+inputs, and replay the single-microgrid and M=1/M=4 MMG-UC seed-0 solves to confirm the
+recorded costs reproduce.
 """
 
 from __future__ import annotations
@@ -44,12 +50,52 @@ REQUIREMENTS_SHA256 = "5e798ace42cfec917c228a36dfd4cd408b4a85426453e86926d377eee
 SOURCE_FILES = runner.SOURCE_FILES
 REFERENCE_SCENARIOS = ("fault_10_13", "fault_10_15", "fault_11_14", "fault_12_15")
 PARITY_ATOL = 1e-9
+RESULTS_SHA256 = "b1dee1f0de00f5f39ce0e52cd78313b2da8e3bcd6bccfa94eda4a6adfe5242e5"
+FROZEN_COMMIT = "dc1462d129389fe5d1aa943f49034114738924ae"
+RESULTS_PATH = BENCH_DIR / "results.json"
+REVIEW_NOTE_PATH = REPO_ROOT / "reviews" / "2027-01-01-microgrid-tier0-grounding.md"
 
 _MMG_CACHE: dict[tuple[str, int, int], dict] = {}
+_SINGLE_CACHE: dict[str, dict] | None = None
 
 
 def load_data() -> dict:
     return runner.load_verified_data()
+
+
+def _single_results() -> dict:
+    global _SINGLE_CACHE
+    if _SINGLE_CACHE is None:
+        data = load_data()
+        results: dict[str, dict] = {}
+        for scenario, fault_hours in single.SINGLE_SCENARIOS:
+            dp50 = single.solve_single_dp(data, fault_hours, n_steps=50, upstream_bug_compat=False)
+            dp400 = single.solve_single_dp(data, fault_hours, n_steps=400, upstream_bug_compat=False)
+            dp50_bug = single.solve_single_dp(data, fault_hours, n_steps=50, upstream_bug_compat=True)
+            parity = single.solve_single_milp(
+                data,
+                fault_hours,
+                mode="upstream_parity",
+                n_pwl_segments=60,
+                time_limit_s=30.0,
+            )
+            engineering = single.solve_single_milp(
+                data,
+                fault_hours,
+                mode="engineering_standard",
+                n_pwl_segments=60,
+                time_limit_s=30.0,
+            )
+            results[scenario] = {
+                "fault_hours": fault_hours,
+                "dp50": dp50,
+                "dp400": dp400,
+                "dp50_bug": dp50_bug,
+                "parity": parity,
+                "engineering": engineering,
+            }
+        _SINGLE_CACHE = results
+    return _SINGLE_CACHE
 
 
 def _mmg_highs(n_microgrids: int, seed: int) -> dict:
@@ -288,31 +334,7 @@ class TestSingleMicrogridMilp(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.data = load_data()
-        cls.results = {}
-        for scenario, fault_hours in single.SINGLE_SCENARIOS:
-            dp50 = single.solve_single_dp(cls.data, fault_hours, n_steps=50, upstream_bug_compat=False)
-            dp400 = single.solve_single_dp(cls.data, fault_hours, n_steps=400, upstream_bug_compat=False)
-            parity = single.solve_single_milp(
-                cls.data,
-                fault_hours,
-                mode="upstream_parity",
-                n_pwl_segments=60,
-                time_limit_s=30.0,
-            )
-            engineering = single.solve_single_milp(
-                cls.data,
-                fault_hours,
-                mode="engineering_standard",
-                n_pwl_segments=60,
-                time_limit_s=30.0,
-            )
-            cls.results[scenario] = {
-                "fault_hours": fault_hours,
-                "dp50": dp50,
-                "dp400": dp400,
-                "parity": parity,
-                "engineering": engineering,
-            }
+        cls.results = _single_results()
 
     def test_upstream_parity_not_worse_than_dp50(self) -> None:
         for scenario, bundle in self.results.items():
@@ -914,6 +936,223 @@ class TestRunnerGuards(unittest.TestCase):
         self.assertFalse(gate["escalation_triggered"])
         self.assertEqual(gate["outcome"], "classically_solved")
         self.assertEqual(gate["robust_failure_grid_points"], [])
+
+
+class TestFrozenReceipt(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.raw = RESULTS_PATH.read_bytes()
+        cls.receipt = runner.load_strict_json_text(cls.raw.decode("utf-8"))
+        cls.note = REVIEW_NOTE_PATH.read_text(encoding="utf-8")
+
+    def _mmg_run(
+        self, n_microgrids: int, horizon_hours: int, seed: int, solver: str
+    ) -> dict:
+        matches = [
+            run
+            for run in self.receipt["mmg_uc"]["runs"]
+            if run["n_microgrids"] == n_microgrids
+            and run["horizon_hours"] == horizon_hours
+            and run["seed"] == seed
+            and run["solver"] == solver
+        ]
+        self.assertEqual(len(matches), 1, f"expected one run for M={n_microgrids} T={horizon_hours} seed={seed} {solver}")
+        return matches[0]
+
+    def test_results_hash_canonical_and_verify_cli(self) -> None:
+        self.assertEqual(runner.sha256_bytes(self.raw), RESULTS_SHA256)
+        self.assertEqual(len(self.raw), 65364)
+        self.assertNotIn(b"\r\n", self.raw)
+        self.assertEqual(runner.render_results_json_bytes(self.receipt), self.raw)
+        self.assertEqual(runner.main(["--verify-receipt", str(RESULTS_PATH)]), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            copied = tmp_dir / "copy.json"
+            runner.write_new_bytes(copied, self.raw)
+            self.assertEqual(runner.main(["--verify-receipt", str(copied)]), 0)
+
+            tampered = copy.deepcopy(self.receipt)
+            tampered["gate"]["escalation_triggered"] = True
+            tampered["gate"]["outcome"] = "bottleneck_requires_exp005_preregistration"
+            tampered_path = tmp_dir / "tampered.json"
+            runner.write_new_bytes(
+                tampered_path, runner.render_results_json_bytes(tampered)
+            )
+            self.assertEqual(runner.main(["--verify-receipt", str(tampered_path)]), 1)
+
+            malformed = tmp_dir / "malformed.json"
+            malformed.write_text('{"schema_version": 1, ', encoding="utf-8")
+            self.assertEqual(runner.main(["--verify-receipt", str(malformed)]), 2)
+
+    def test_receipt_provenance_and_frozen_constants(self) -> None:
+        prov = self.receipt["provenance"]
+        self.assertEqual(prov["git_commit"], FROZEN_COMMIT)
+        self.assertIs(prov["git_uncommitted_changes"], False)
+        self.assertEqual(prov["data_sha256"], MICROGRID_DATA_SHA256)
+        self.assertEqual(set(prov["source_sha256"]), set(SOURCE_FILES))
+        for name in SOURCE_FILES:
+            self.assertEqual(
+                prov["source_sha256"][name],
+                runner.sha256_file(BENCH_DIR / name),
+                name,
+            )
+        for key in ("python_version", "numpy_version", "scipy_version", "ortools_version"):
+            self.assertTrue(str(prov.get(key, "")).strip(), key)
+        gate_cfg = self.receipt["config"]["gate"]
+        self.assertEqual(gate_cfg["target_mip_rel_gap_pct"], runner.GATE_TARGET_MIP_REL_GAP_PCT)
+        self.assertEqual(gate_cfg["time_limit_s"], runner.GATE_TIME_LIMIT_S)
+        self.assertEqual(self.receipt["operational"]["marginal_cloud_cost_usd"], 0.0)
+
+    def test_receipt_gate_and_tables(self) -> None:
+        gate = self.receipt["gate"]
+        self.assertFalse(gate["escalation_triggered"])
+        self.assertEqual(gate["outcome"], "classically_solved")
+        self.assertTrue(gate["single_all_meet_target"])
+        self.assertEqual(gate["robust_failure_grid_points"], [])
+        self.assertEqual(
+            gate["strict_unsolved_instances"],
+            [{"n_microgrids": 8, "horizon_hours": 72, "seed": 0}],
+        )
+        self.assertEqual(gate["both_solvers_miss_instances"], [])
+        self.assertTrue(self.receipt["single_microgrid"]["single_gate_meets_target"])
+
+        self.assertIn(RESULTS_SHA256, self.note)
+        self.assertIn(FROZEN_COMMIT, self.note)
+
+        single_header = (
+            "| Scenario | DP N=50 bug-fixed | DP N=400 bug-fixed | "
+            "DP N=50 upstream bug-compat | HiGHS upstream_parity | "
+            "HiGHS engineering_standard |"
+        )
+        self.assertIn(single_header, self.note)
+        for scenario in self.receipt["single_microgrid"]["scenarios"]:
+            name = scenario["scenario"]
+            by_solver = {record["solver"]: record for record in scenario["solvers"]}
+            dp50 = by_solver["exact_dp_N50"]["total_cost_usd"]
+            dp400 = by_solver["exact_dp_N400"]["total_cost_usd"]
+            bug = by_solver["exact_dp_N50_upstream_bug_compat"]["total_cost_usd"]
+            up = by_solver["scipy_highs_milp_upstream_parity"]["total_cost_usd"]
+            eng = by_solver["scipy_highs_milp_engineering_standard"]["total_cost_usd"]
+            self.assertIn(
+                f"| {name} | {dp50:.6f} | {dp400:.6f} | {bug:.6f} | {up:.6f} | {eng:.6f} |",
+                self.note,
+                name,
+            )
+
+        parity_header = (
+            "| Scenario | Upstream reference cost | DP bug-compat cost abs diff | "
+            "Max SOC abs diff | Source XLS |"
+        )
+        self.assertIn(parity_header, self.note)
+        for scenario in self.receipt["single_microgrid"]["scenarios"]:
+            parity = scenario["upstream_parity"]
+            if parity is None:
+                continue
+            self.assertIn(
+                f"| {scenario['scenario']} | {parity['reference_total_cost_usd']:.6f} | "
+                f"{parity['cost_abs_diff']:.3e} | {parity['max_abs_soc_diff']:.3e} | "
+                f"{parity['reference_source_xls']} |",
+                self.note,
+                scenario["scenario"],
+            )
+
+        mmg_header = (
+            "| M | T | Seed | Solver | Status | Optimal | MIP gap % | "
+            "Exact cost USD | Wall s | Meets target |"
+        )
+        self.assertIn(mmg_header, self.note)
+        solver_order = {"scipy_highs_milp": 0, "ortools_cpsat": 1}
+        runs = sorted(
+            self.receipt["mmg_uc"]["runs"],
+            key=lambda run: (
+                run["n_microgrids"],
+                run["horizon_hours"],
+                run["seed"],
+                solver_order[run["solver"]],
+                run["solver"],
+            ),
+        )
+        for run in runs:
+            label = "HiGHS" if run["solver"] == "scipy_highs_milp" else "CP-SAT"
+            optimal = "yes" if run["optimal"] else "no"
+            gap = (
+                "n/a"
+                if run["mip_rel_gap_pct"] is None
+                else f"{run['mip_rel_gap_pct']:.5f}"
+            )
+            cost = (
+                "n/a"
+                if run["exact_nonlinear_cost_usd"] is None
+                else f"{run['exact_nonlinear_cost_usd']:.6f}"
+            )
+            meets = "yes" if run["meets_gate_target"] else "no"
+            self.assertIn(
+                f"| {run['n_microgrids']} | {run['horizon_hours']} | {run['seed']} | "
+                f"{label} | {run['status']} | {optimal} | {gap} | {cost} | "
+                f"{run['wall_time_s']:.3f} | {meets} |",
+                self.note,
+                f"M={run['n_microgrids']} T={run['horizon_hours']} seed={run['seed']} {label}",
+            )
+
+    def test_live_replay_matches_receipt(self) -> None:
+        live = _single_results()
+        for scenario in self.receipt["single_microgrid"]["scenarios"]:
+            name = scenario["scenario"]
+            bundle = live[name]
+            by_solver = {record["solver"]: record for record in scenario["solvers"]}
+            self.assertAlmostEqual(
+                by_solver["exact_dp_N50"]["total_cost_usd"],
+                bundle["dp50"]["total_cost_usd"],
+                delta=1e-6,
+                msg=f"{name}/dp50",
+            )
+            self.assertAlmostEqual(
+                by_solver["exact_dp_N400"]["total_cost_usd"],
+                bundle["dp400"]["total_cost_usd"],
+                delta=1e-6,
+                msg=f"{name}/dp400",
+            )
+            self.assertAlmostEqual(
+                by_solver["scipy_highs_milp_upstream_parity"]["total_cost_usd"],
+                bundle["parity"]["exact_nonlinear_cost_usd"],
+                delta=1e-6,
+                msg=f"{name}/upstream_parity",
+            )
+            self.assertAlmostEqual(
+                by_solver["scipy_highs_milp_engineering_standard"]["total_cost_usd"],
+                bundle["engineering"]["exact_nonlinear_cost_usd"],
+                delta=1e-6,
+                msg=f"{name}/engineering_standard",
+            )
+            if scenario["upstream_parity"] is not None:
+                self.assertAlmostEqual(
+                    by_solver["exact_dp_N50_upstream_bug_compat"]["total_cost_usd"],
+                    bundle["dp50_bug"]["total_cost_usd"],
+                    delta=1e-6,
+                    msg=f"{name}/dp50_bug",
+                )
+
+        for n_microgrids in (1, 4):
+            highs_receipt = self._mmg_run(n_microgrids, 24, 0, "scipy_highs_milp")
+            highs_live = _mmg_highs(n_microgrids, 0)
+            self.assertAlmostEqual(
+                highs_receipt["exact_nonlinear_cost_usd"],
+                highs_live["exact_nonlinear_cost_usd"],
+                delta=1e-6,
+                msg=f"M={n_microgrids}/highs",
+            )
+
+            cpsat_receipt = self._mmg_run(n_microgrids, 24, 0, "ortools_cpsat")
+            cpsat_live = _mmg_cpsat(n_microgrids, 0)
+            self.assertIn(cpsat_live["status"], ("OPTIMAL", "FEASIBLE"))
+            self.assertLessEqual(cpsat_live["max_constraint_violation"], 1e-3)
+            self.assertIsNotNone(cpsat_live["exact_nonlinear_cost_usd"])
+            rel = abs(
+                cpsat_receipt["exact_nonlinear_cost_usd"]
+                - cpsat_live["exact_nonlinear_cost_usd"]
+            ) / max(abs(cpsat_live["exact_nonlinear_cost_usd"]), 1e-9)
+            self.assertLessEqual(rel, 0.005, f"M={n_microgrids} CP-SAT relative gap {rel:.6f}")
 
 
 if __name__ == "__main__":

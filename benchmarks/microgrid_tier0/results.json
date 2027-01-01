@@ -1,0 +1,2111 @@
+{
+  "benchmark_id": "MICROGRID-TIER0",
+  "config": {
+    "gate": {
+      "target_mip_rel_gap_pct": 0.5,
+      "time_limit_s": 60.0
+    },
+    "mmg": {
+      "base_mmg_seed": 20261230,
+      "feed_in_tariff_ratio": 0.9,
+      "feeder_cap_load_frac": 0.55,
+      "mip_rel_gap": 0.0001,
+      "pwl_segments": 12,
+      "spinning_reserve_frac": 0.1,
+      "sweep_grid": [
+        {
+          "horizon_hours": 24,
+          "n_microgrids": 1,
+          "run_cpsat": true,
+          "seeds": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "horizon_hours": 24,
+          "n_microgrids": 4,
+          "run_cpsat": true,
+          "seeds": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "horizon_hours": 24,
+          "n_microgrids": 8,
+          "run_cpsat": true,
+          "seeds": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "horizon_hours": 24,
+          "n_microgrids": 16,
+          "run_cpsat": false,
+          "seeds": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "horizon_hours": 72,
+          "n_microgrids": 8,
+          "run_cpsat": false,
+          "seeds": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "horizon_hours": 168,
+          "n_microgrids": 16,
+          "run_cpsat": false,
+          "seeds": [
+            0,
+            1
+          ]
+        },
+        {
+          "horizon_hours": 168,
+          "n_microgrids": 32,
+          "run_cpsat": false,
+          "seeds": [
+            0,
+            1
+          ]
+        }
+      ],
+      "time_limit_s": 60.0
+    },
+    "single": {
+      "dp_steps": [
+        50,
+        400
+      ],
+      "milp_modes": [
+        "upstream_parity",
+        "engineering_standard"
+      ],
+      "milp_time_limit_s": 30.0,
+      "pwl_segments": 60,
+      "scenarios": [
+        "fault_10_13",
+        "fault_11_14",
+        "fault_12_15",
+        "fault_10_15",
+        "fault_18_21",
+        "fault_none"
+      ],
+      "upstream_parity_atol": 1e-09
+    }
+  },
+  "gate": {
+    "both_solvers_miss_instances": [],
+    "escalation_triggered": false,
+    "gate_definition": "Escalation is triggered when either (a) a single-microgrid scenario fails to meet the <=0.50% certified MIP gap target in BOTH MILP modes (upstream_parity and engineering_standard): each scenario must meet the target in both modes, and escalation triggers if it fails either one; or (b) a coupled MMG-UC grid point is a robust failure, i.e. every preregistered seed of that grid point misses the <=0.50% gap target across every solver tested on that grid point (for CP-SAT rows both HiGHS and CP-SAT miss on every seed; for HiGHS-only rows HiGHS misses on every seed).",
+    "outcome": "classically_solved",
+    "reason": "6/6 single-microgrid scenarios meet the <= 0.50% gap target in both MILP modes; 0 robust-failure MMG-UC grid point(s); 1 strictly unsolved MMG-UC instance(s); 0 instance(s) where both HiGHS and CP-SAT miss.",
+    "robust_failure_grid_points": [],
+    "single_all_meet_target": true,
+    "strict_unsolved_instances": [
+      {
+        "horizon_hours": 72,
+        "n_microgrids": 8,
+        "seed": 0
+      }
+    ],
+    "target_mip_rel_gap_pct": 0.5,
+    "target_time_limit_s": 60.0
+  },
+  "mmg_uc": {
+    "cpu_time_s": 1950.638301,
+    "grid": [
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 24,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 14.430055145932865,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.0172894150018692
+              },
+              {
+                "exact_nonlinear_cost_usd": 14.430038064,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0011809204927958267,
+                "optimal": true,
+                "solver": "ortools_cpsat",
+                "status": "OPTIMAL",
+                "wall_time_s": 3.482909349986585
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 58.08106648853055,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.017033332987921312
+              },
+              {
+                "exact_nonlinear_cost_usd": 58.083454904,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0027896836808715855,
+                "optimal": true,
+                "solver": "ortools_cpsat",
+                "status": "OPTIMAL",
+                "wall_time_s": 4.242442466987995
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 2,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 62.116912036629635,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.01824279801803641
+              },
+              {
+                "exact_nonlinear_cost_usd": 62.11616403300001,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "ortools_cpsat",
+                "status": "OPTIMAL",
+                "wall_time_s": 3.775099906983087
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 1,
+        "robust_failure": false,
+        "run_cpsat": true,
+        "seeds": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 24,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 108.29303683550147,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.9030326009960845
+              },
+              {
+                "exact_nonlinear_cost_usd": 108.301990265,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.005552368255964353,
+                "optimal": true,
+                "solver": "ortools_cpsat",
+                "status": "OPTIMAL",
+                "wall_time_s": 10.356137284019496
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 17.89068567786666,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.08972999700927176
+              },
+              {
+                "exact_nonlinear_cost_usd": 17.896318635,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.023538541706273054,
+                "optimal": false,
+                "solver": "ortools_cpsat",
+                "status": "FEASIBLE",
+                "wall_time_s": 59.493761223973706
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 2,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 99.18925646670837,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.12222694299998693
+              },
+              {
+                "exact_nonlinear_cost_usd": 99.197625184,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.007724787016227733,
+                "optimal": true,
+                "solver": "ortools_cpsat",
+                "status": "OPTIMAL",
+                "wall_time_s": 30.35162137899897
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 4,
+        "robust_failure": false,
+        "run_cpsat": true,
+        "seeds": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 24,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 81.91624030590557,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 6.151942327996949
+              },
+              {
+                "exact_nonlinear_cost_usd": 81.95056436899999,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.04227372087823412,
+                "optimal": false,
+                "solver": "ortools_cpsat",
+                "status": "FEASIBLE",
+                "wall_time_s": 47.44218971798546
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 164.48091258837,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 0.8307350990071427
+              },
+              {
+                "exact_nonlinear_cost_usd": 164.504757165,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.013115158386968662,
+                "optimal": false,
+                "solver": "ortools_cpsat",
+                "status": "FEASIBLE",
+                "wall_time_s": 48.182228260004194
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 2,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 202.06124557553133,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0008877779281029838,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 7.948510960995918
+              },
+              {
+                "exact_nonlinear_cost_usd": null,
+                "meets_gate_target": false,
+                "mip_rel_gap_pct": null,
+                "optimal": false,
+                "solver": "ortools_cpsat",
+                "status": "UNKNOWN",
+                "wall_time_s": 57.94142985600047
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 8,
+        "robust_failure": false,
+        "run_cpsat": true,
+        "seeds": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 24,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 349.5194212999522,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.003099908235850988,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 1.1375959269935265
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 382.1165830967176,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0031844553922081385,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 12.791285587998573
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 2,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 222.44069122362282,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.009053221020902169,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 17.02395004502614
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 16,
+        "robust_failure": false,
+        "run_cpsat": false,
+        "seeds": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "family_solved_all_seeds": false,
+        "horizon_hours": 72,
+        "instance_results": [
+          {
+            "instance_meets_target": false,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 582.5366279503086,
+                "meets_gate_target": false,
+                "mip_rel_gap_pct": 1.0963586407603845,
+                "optimal": false,
+                "solver": "scipy_highs_milp",
+                "status": 1,
+                "wall_time_s": 60.07274301900179
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 642.8093763270493,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.009018227591590428,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 29.61844257201301
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 2,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 406.9786591415877,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.008799491708669949,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 14.256175921997055
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 8,
+        "robust_failure": false,
+        "run_cpsat": false,
+        "seeds": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 168,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 1994.6725220944688,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.0447040651223327,
+                "optimal": false,
+                "solver": "scipy_highs_milp",
+                "status": 1,
+                "wall_time_s": 60.2520451459859
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 2149.1715834787333,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.1298834113078731,
+                "optimal": false,
+                "solver": "scipy_highs_milp",
+                "status": 1,
+                "wall_time_s": 60.31883987400215
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 16,
+        "robust_failure": false,
+        "run_cpsat": false,
+        "seeds": [
+          0,
+          1
+        ]
+      },
+      {
+        "family_solved_all_seeds": true,
+        "horizon_hours": 168,
+        "instance_results": [
+          {
+            "instance_meets_target": true,
+            "seed": 0,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 5889.121558660058,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.019856673981223375,
+                "optimal": false,
+                "solver": "scipy_highs_milp",
+                "status": 1,
+                "wall_time_s": 61.45322143600788
+              }
+            ]
+          },
+          {
+            "instance_meets_target": true,
+            "seed": 1,
+            "solvers": [
+              {
+                "exact_nonlinear_cost_usd": 5736.366764915279,
+                "meets_gate_target": true,
+                "mip_rel_gap_pct": 0.008139248982958688,
+                "optimal": true,
+                "solver": "scipy_highs_milp",
+                "status": 0,
+                "wall_time_s": 55.64685129901045
+              }
+            ]
+          }
+        ],
+        "n_microgrids": 32,
+        "robust_failure": false,
+        "run_cpsat": false,
+        "seeds": [
+          0,
+          1
+        ]
+      }
+    ],
+    "runs": [
+      {
+        "best_bound_usd": 14.39538,
+        "cpu_time_s": 19.9445742,
+        "exact_nonlinear_cost_usd": 14.430038064,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.1646866992509608e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.0011809204927958267,
+        "n_microgrids": 1,
+        "optimal": true,
+        "scaled_objective_usd": 14.39555,
+        "seed": 0,
+        "solver": "ortools_cpsat",
+        "status": "OPTIMAL",
+        "wall_time_s": 3.482909349986585
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.22480716885298246,
+        "cpu_time_s": 0.02841300000000002,
+        "exact_nonlinear_cost_usd": 14.430055145932865,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.4210854715202004e-14,
+        "meets_gate_target": true,
+        "milp_objective_usd": 14.39761534749537,
+        "mip_dual_bound_usd": 14.39761534749537,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 1,
+        "optimal": true,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.0172894150018692
+      },
+      {
+        "best_bound_usd": 58.06948,
+        "cpu_time_s": 20.538235599999997,
+        "exact_nonlinear_cost_usd": 58.083454904,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.4486455164330891e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.0027896836808715855,
+        "n_microgrids": 1,
+        "optimal": true,
+        "scaled_objective_usd": 58.0711,
+        "seed": 1,
+        "solver": "ortools_cpsat",
+        "status": "OPTIMAL",
+        "wall_time_s": 4.242442466987995
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.018023058128701693,
+        "cpu_time_s": 0.026624500000000495,
+        "exact_nonlinear_cost_usd": 58.08106648853055,
+        "horizon_hours": 24,
+        "max_constraint_violation": 7.105427357601002e-15,
+        "meets_gate_target": true,
+        "milp_objective_usd": 58.070598504155555,
+        "mip_dual_bound_usd": 58.070598504155555,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 1,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.017033332987921312
+      },
+      {
+        "best_bound_usd": 62.06588,
+        "cpu_time_s": 19.2821651,
+        "exact_nonlinear_cost_usd": 62.11616403300001,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.7763568394002505e-14,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 1,
+        "optimal": true,
+        "scaled_objective_usd": 62.06588,
+        "seed": 2,
+        "solver": "ortools_cpsat",
+        "status": "OPTIMAL",
+        "wall_time_s": 3.775099906983087
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.1202820631026718,
+        "cpu_time_s": 0.03221420000000563,
+        "exact_nonlinear_cost_usd": 62.116912036629635,
+        "horizon_hours": 24,
+        "max_constraint_violation": 7.105427357601002e-15,
+        "meets_gate_target": true,
+        "milp_objective_usd": 62.0421965332963,
+        "mip_dual_bound_usd": 62.042196533296305,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 1,
+        "optimal": true,
+        "seed": 2,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.01824279801803641
+      },
+      {
+        "best_bound_usd": 108.23609,
+        "cpu_time_s": 60.8056671,
+        "exact_nonlinear_cost_usd": 108.301990265,
+        "horizon_hours": 24,
+        "max_constraint_violation": 3.5050823694593447e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.005552368255964353,
+        "n_microgrids": 4,
+        "optimal": true,
+        "scaled_objective_usd": 108.2421,
+        "seed": 0,
+        "solver": "ortools_cpsat",
+        "status": "OPTIMAL",
+        "wall_time_s": 10.356137284019496
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.06244172680026883,
+        "cpu_time_s": 1.2407242999999966,
+        "exact_nonlinear_cost_usd": 108.29303683550147,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.525902605180373e-11,
+        "meets_gate_target": true,
+        "milp_objective_usd": 108.22541679329693,
+        "mip_dual_bound_usd": 108.22541679329693,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 4,
+        "optimal": true,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.9030326009960845
+      },
+      {
+        "best_bound_usd": 17.88135,
+        "cpu_time_s": 305.15980870000004,
+        "exact_nonlinear_cost_usd": 17.896318635,
+        "horizon_hours": 24,
+        "max_constraint_violation": 3.2776138970680435e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.023538541706273054,
+        "n_microgrids": 4,
+        "optimal": false,
+        "scaled_objective_usd": 17.88556,
+        "seed": 1,
+        "solver": "ortools_cpsat",
+        "status": "FEASIBLE",
+        "wall_time_s": 59.493761223973706
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.2737637760147703,
+        "cpu_time_s": 0.14199500000000853,
+        "exact_nonlinear_cost_usd": 17.89068567786666,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.842170943040401e-14,
+        "meets_gate_target": true,
+        "milp_objective_usd": 17.8417074612,
+        "mip_dual_bound_usd": 17.8417074612,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 4,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.08972999700927176
+      },
+      {
+        "best_bound_usd": 99.15365,
+        "cpu_time_s": 156.49870799999997,
+        "exact_nonlinear_cost_usd": 99.197625184,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.736726874674744e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.007724787016227733,
+        "n_microgrids": 4,
+        "optimal": true,
+        "scaled_objective_usd": 99.16131,
+        "seed": 2,
+        "solver": "ortools_cpsat",
+        "status": "OPTIMAL",
+        "wall_time_s": 30.35162137899897
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.05698622078041557,
+        "cpu_time_s": 0.18899339999995846,
+        "exact_nonlinear_cost_usd": 99.18925646670837,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.842170943040401e-14,
+        "meets_gate_target": true,
+        "milp_objective_usd": 99.1327322580278,
+        "mip_dual_bound_usd": 99.1327322580278,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 4,
+        "optimal": true,
+        "seed": 2,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.12222694299998693
+      },
+      {
+        "best_bound_usd": 81.90752,
+        "cpu_time_s": 262.8337394,
+        "exact_nonlinear_cost_usd": 81.95056436899999,
+        "horizon_hours": 24,
+        "max_constraint_violation": 3.496259002866431e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.04227372087823412,
+        "n_microgrids": 8,
+        "optimal": false,
+        "scaled_objective_usd": 81.94216,
+        "seed": 0,
+        "solver": "ortools_cpsat",
+        "status": "FEASIBLE",
+        "wall_time_s": 47.44218971798546
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.09989106993109226,
+        "cpu_time_s": 7.687209199999984,
+        "exact_nonlinear_cost_usd": 81.91624030590557,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.842170943040401e-14,
+        "meets_gate_target": true,
+        "milp_objective_usd": 81.83441329701668,
+        "mip_dual_bound_usd": 81.83441329701668,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 8,
+        "optimal": true,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 6.151942327996949
+      },
+      {
+        "best_bound_usd": 164.44461,
+        "cpu_time_s": 298.7280303,
+        "exact_nonlinear_cost_usd": 164.504757165,
+        "horizon_hours": 24,
+        "max_constraint_violation": 3.0341646944376244e-06,
+        "meets_gate_target": true,
+        "mip_rel_gap_pct": 0.013115158386968662,
+        "n_microgrids": 8,
+        "optimal": false,
+        "scaled_objective_usd": 164.46618,
+        "seed": 1,
+        "solver": "ortools_cpsat",
+        "status": "FEASIBLE",
+        "wall_time_s": 48.182228260004194
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.060440363849446344,
+        "cpu_time_s": 1.2325965999999653,
+        "exact_nonlinear_cost_usd": 164.48091258837,
+        "horizon_hours": 24,
+        "max_constraint_violation": 7.393197165583842e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 164.38149972633872,
+        "mip_dual_bound_usd": 164.3814997263387,
+        "mip_rel_gap_pct": 0.0,
+        "n_microgrids": 8,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 0.8307350990071427
+      },
+      {
+        "best_bound_usd": 199.87432,
+        "cpu_time_s": 327.0587011,
+        "exact_nonlinear_cost_usd": null,
+        "horizon_hours": 24,
+        "max_constraint_violation": null,
+        "meets_gate_target": false,
+        "mip_rel_gap_pct": null,
+        "n_microgrids": 8,
+        "num_branches": 79524,
+        "num_conflicts": 2193,
+        "optimal": false,
+        "scaled_objective_usd": null,
+        "seed": 2,
+        "solver": "ortools_cpsat",
+        "status": "UNKNOWN",
+        "wall_time_s": 57.94142985600047
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.0671427768813502,
+        "cpu_time_s": 9.754810900000166,
+        "exact_nonlinear_cost_usd": 202.06124557553133,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.7213786779611837e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 201.9273687108611,
+        "mip_dual_bound_usd": 201.92557604425087,
+        "mip_rel_gap_pct": 0.0008877779281029838,
+        "n_microgrids": 8,
+        "optimal": true,
+        "seed": 2,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 7.948510960995918
+      },
+      {
+        "certified_nonlinear_gap_pct": 1.1360325706421048,
+        "cpu_time_s": 63.75635790000001,
+        "exact_nonlinear_cost_usd": 582.5366279503086,
+        "horizon_hours": 72,
+        "max_constraint_violation": 1.7867049506570255e-11,
+        "meets_gate_target": false,
+        "milp_objective_usd": 582.3029508377856,
+        "mip_dual_bound_usd": 575.9188221208728,
+        "mip_rel_gap_pct": 1.0963586407603845,
+        "n_microgrids": 8,
+        "optimal": false,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 1,
+        "wall_time_s": 60.07274301900179
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.052432293085986396,
+        "cpu_time_s": 34.12711289999993,
+        "exact_nonlinear_cost_usd": 642.8093763270493,
+        "horizon_hours": 72,
+        "max_constraint_violation": 2.0584421731173602e-11,
+        "meets_gate_target": true,
+        "milp_objective_usd": 642.5302814739975,
+        "mip_dual_bound_usd": 642.4723366308693,
+        "mip_rel_gap_pct": 0.009018227591590428,
+        "n_microgrids": 8,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 29.61844257201301
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.032103030590673313,
+        "cpu_time_s": 17.79196879999995,
+        "exact_nonlinear_cost_usd": 406.9786591415877,
+        "horizon_hours": 72,
+        "max_constraint_violation": 1.5631940186722204e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 406.88381036530296,
+        "mip_dual_bound_usd": 406.84800665814595,
+        "mip_rel_gap_pct": 0.008799491708669949,
+        "n_microgrids": 8,
+        "optimal": true,
+        "seed": 2,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 14.256175921997055
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.05582350186759293,
+        "cpu_time_s": 1.7017355000000407,
+        "exact_nonlinear_cost_usd": 349.5194212999522,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.9042545318370685e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 349.33513638793886,
+        "mip_dual_bound_usd": 349.32430731927525,
+        "mip_rel_gap_pct": 0.003099908235850988,
+        "n_microgrids": 16,
+        "optimal": true,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 1.1375959269935265
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.055584305978765965,
+        "cpu_time_s": 15.473884899999803,
+        "exact_nonlinear_cost_usd": 382.1165830967176,
+        "horizon_hours": 24,
+        "max_constraint_violation": 2.0250467969162855e-13,
+        "meets_gate_target": true,
+        "milp_objective_usd": 381.91634820171754,
+        "mip_dual_bound_usd": 381.9041862459735,
+        "mip_rel_gap_pct": 0.0031844553922081385,
+        "n_microgrids": 16,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 12.791285587998573
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.056777148216087495,
+        "cpu_time_s": 20.598211499999934,
+        "exact_nonlinear_cost_usd": 222.44069122362282,
+        "horizon_hours": 24,
+        "max_constraint_violation": 1.2771047377519396e-10,
+        "meets_gate_target": true,
+        "milp_objective_usd": 222.33452417855355,
+        "mip_dual_bound_usd": 222.3143957426739,
+        "mip_rel_gap_pct": 0.009053221020902169,
+        "n_microgrids": 16,
+        "optimal": true,
+        "seed": 2,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 17.02395004502614
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.07298891718820089,
+        "cpu_time_s": 76.92954239999995,
+        "exact_nonlinear_cost_usd": 1994.6725220944688,
+        "horizon_hours": 168,
+        "max_constraint_violation": 3.1855999319911157e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 1994.1080795936527,
+        "mip_dual_bound_usd": 1993.2166322191415,
+        "mip_rel_gap_pct": 0.0447040651223327,
+        "n_microgrids": 16,
+        "optimal": false,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 1,
+        "wall_time_s": 60.2520451459859
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.1593706939326031,
+        "cpu_time_s": 74.80319009999994,
+        "exact_nonlinear_cost_usd": 2149.1715834787333,
+        "horizon_hours": 168,
+        "max_constraint_violation": 2.3092638912203256e-12,
+        "meets_gate_target": true,
+        "milp_objective_usd": 2148.5370269962164,
+        "mip_dual_bound_usd": 2145.746433812341,
+        "mip_rel_gap_pct": 0.1298834113078731,
+        "n_microgrids": 16,
+        "optimal": false,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 1,
+        "wall_time_s": 60.31883987400215
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.05041250118097586,
+        "cpu_time_s": 82.0477644,
+        "exact_nonlinear_cost_usd": 5889.121558660058,
+        "horizon_hours": 168,
+        "max_constraint_violation": 4.547473508864641e-13,
+        "meets_gate_target": true,
+        "milp_objective_usd": 5887.321731467193,
+        "mip_dual_bound_usd": 5886.15270518475,
+        "mip_rel_gap_pct": 0.019856673981223375,
+        "n_microgrids": 32,
+        "optimal": false,
+        "seed": 0,
+        "solver": "scipy_highs_milp",
+        "status": 1,
+        "wall_time_s": 61.45322143600788
+      },
+      {
+        "certified_nonlinear_gap_pct": 0.0393191077822372,
+        "cpu_time_s": 71.81064730000003,
+        "exact_nonlinear_cost_usd": 5736.366764915279,
+        "horizon_hours": 168,
+        "max_constraint_violation": 4.547473508864641e-13,
+        "meets_gate_target": true,
+        "milp_objective_usd": 5734.578028268041,
+        "mip_dual_bound_usd": 5734.111276684198,
+        "mip_rel_gap_pct": 0.008139248982958688,
+        "n_microgrids": 32,
+        "optimal": true,
+        "seed": 1,
+        "solver": "scipy_highs_milp",
+        "status": 0,
+        "wall_time_s": 55.64685129901045
+      }
+    ],
+    "wall_time_s": 654.3501832580077
+  },
+  "operational": {
+    "marginal_cloud_cost_usd": 0.0,
+    "mmg_uc_cpu_time_s": 1950.638301,
+    "mmg_uc_wall_time_s": 654.3501832580077,
+    "single_cpu_time_s": 1.8097485,
+    "single_wall_time_s": 1.3993750759982504,
+    "total_cpu_time_s": 1952.4514715999999,
+    "total_wall_time_s": 655.757804939989
+  },
+  "provenance": {
+    "blis_num_threads": "1",
+    "completed_at_utc": "2027-01-01T16:33:25Z",
+    "cpu_count": 12,
+    "cpu_model": "11th Gen Intel(R) Core(TM) i9-11980HK @ 2.60GHz",
+    "data_sha256": "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
+    "dataset_id": "microgrid-mail-public-tier0-v1",
+    "generated_at_utc": "2027-01-01T16:22:29Z",
+    "git_commit": "dc1462d129389fe5d1aa943f49034114738924ae",
+    "git_uncommitted_changes": false,
+    "load_average_at_end": [
+      1.7,
+      2.75,
+      3.78
+    ],
+    "load_average_at_start": [
+      1.25,
+      2.75,
+      4.22
+    ],
+    "machine": "x86_64",
+    "mkl_num_threads": "1",
+    "numexpr_num_threads": "1",
+    "numpy_version": "1.26.4",
+    "omp_num_threads": "1",
+    "openblas_num_threads": "1",
+    "ortools_version": "9.14.6206",
+    "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "python_version": "3.12.16",
+    "scipy_version": "1.11.4",
+    "source_sha256": {
+      "microgrid_single.py": "f72d90c1df28f3623d438cc03bfb36f6337668071c2dcebdc4b56532df314cd9",
+      "microgrid_uc.py": "7a6b47d46795b2493bcd28bb15e74d54042bc7791cb110437c61612d7359a502",
+      "requirements.txt": "5e798ace42cfec917c228a36dfd4cd408b4a85426453e86926d377eeed20bb86",
+      "run_microgrid_tier0.py": "e1ff8ad4ab0b8cd6b5fa56e4ddc7ff1d9705995515cecaedb2c888761e239d6b"
+    },
+    "vec_lib_maximum_threads": "1"
+  },
+  "schema_version": 1,
+  "single_microgrid": {
+    "cpu_time_s": 1.8097485,
+    "scenarios": [
+      {
+        "fault_hours_1based": [
+          10,
+          11,
+          12,
+          13
+        ],
+        "meets_gate_target": true,
+        "scenario": "fault_10_13",
+        "solvers": [
+          {
+            "cpu_time_s": 0.0019501999999999575,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.708,
+              0.516,
+              0.372,
+              0.404,
+              0.516,
+              0.676,
+              0.836,
+              0.836,
+              0.836,
+              0.836,
+              0.836,
+              0.644,
+              0.45199999999999996,
+              0.26,
+              0.132,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 22.011819074006674,
+            "wall_time_s": 0.0019479850016068667
+          },
+          {
+            "cpu_time_s": 0.12549439999999995,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.5760000000000001,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.7,
+              0.5,
+              0.352,
+              0.394,
+              0.52,
+              0.6819999999999999,
+              0.844,
+              0.844,
+              0.844,
+              0.844,
+              0.844,
+              0.644,
+              0.44400000000000006,
+              0.254,
+              0.126,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 21.636491237643938,
+            "wall_time_s": 0.12741871998878196
+          },
+          {
+            "cpu_time_s": 0.0016873000000000027,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.836,
+              0.74,
+              0.596,
+              0.612,
+              0.628,
+              0.644,
+              0.66,
+              0.66,
+              0.66,
+              0.66,
+              0.66,
+              0.58,
+              0.388,
+              0.21200000000000002,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.677792346274853,
+            "wall_time_s": 0.0016869210230652243
+          },
+          {
+            "cpu_time_s": 0.2512422,
+            "exact_nonlinear_cost_usd": 21.62005745746229,
+            "max_constraint_violation": 7.66249286243692e-11,
+            "meets_gate_target": true,
+            "milp_objective_usd": 21.61897275117357,
+            "mip_dual_bound_usd": 21.61897275117357,
+            "mip_rel_gap_pct": 0.005017129537497442,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0010847062887222592,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 21.62005745746229,
+            "wall_time_s": 0.13980892801191658
+          },
+          {
+            "cpu_time_s": 0.031572799999999956,
+            "exact_nonlinear_cost_usd": 20.781028691618566,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 20.77919119161857,
+            "mip_dual_bound_usd": 20.77919119161857,
+            "mip_rel_gap_pct": 0.00884219942749106,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0018374999999970498,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 20.781028691618566,
+            "wall_time_s": 0.018999836000148207
+          }
+        ],
+        "upstream_parity": {
+          "audit_cost_abs_diff": 0.0,
+          "audit_max_power_violation_kw": 0.0,
+          "audit_max_soc_violation": 0.0,
+          "audit_terminal_soc_error": 0.0,
+          "audit_total_cost_usd": 18.677792346274853,
+          "cost_abs_diff": 0.0,
+          "max_abs_soc_diff": 2.7755575615628914e-17,
+          "passes": true,
+          "reference_source_xls": "GM2024_Python/interrupt10-13_dp51.xls",
+          "reference_total_cost_usd": 18.677792346274853
+        }
+      },
+      {
+        "fault_hours_1based": [
+          11,
+          12,
+          13,
+          14
+        ],
+        "meets_gate_target": true,
+        "scenario": "fault_11_14",
+        "solvers": [
+          {
+            "cpu_time_s": 0.00182989999999994,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.708,
+              0.612,
+              0.46799999999999997,
+              0.276,
+              0.388,
+              0.548,
+              0.708,
+              0.868,
+              0.868,
+              0.868,
+              0.868,
+              0.676,
+              0.484,
+              0.29200000000000004,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 22.93305745197922,
+            "wall_time_s": 0.0018285590049345046
+          },
+          {
+            "cpu_time_s": 0.10353900000000005,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.5760000000000001,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.7,
+              0.61,
+              0.46199999999999997,
+              0.262,
+              0.388,
+              0.55,
+              0.712,
+              0.874,
+              0.874,
+              0.874,
+              0.874,
+              0.674,
+              0.474,
+              0.30000000000000004,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 22.65282302112996,
+            "wall_time_s": 0.10354874000768177
+          },
+          {
+            "cpu_time_s": 0.0017360000000000708,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.5,
+              0.516,
+              0.532,
+              0.548,
+              0.548,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.60678507566358,
+            "wall_time_s": 0.0017181439907290041
+          },
+          {
+            "cpu_time_s": 0.21159309999999987,
+            "exact_nonlinear_cost_usd": 22.63528397982439,
+            "max_constraint_violation": 2.1316282072803006e-13,
+            "meets_gate_target": true,
+            "milp_objective_usd": 22.634454613200877,
+            "mip_dual_bound_usd": 22.634454613200877,
+            "mip_rel_gap_pct": 0.0036640433769354855,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0008293666235132946,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 22.63528397982439,
+            "wall_time_s": 0.14295208099065349
+          },
+          {
+            "cpu_time_s": 0.02272059999999998,
+            "exact_nonlinear_cost_usd": 21.827496451499126,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 21.825352701499128,
+            "mip_dual_bound_usd": 21.825352701499128,
+            "mip_rel_gap_pct": 0.009821327905203257,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0021437499999983345,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 21.827496451499126,
+            "wall_time_s": 0.014945495000574738
+          }
+        ],
+        "upstream_parity": {
+          "audit_cost_abs_diff": 3.552713678800501e-15,
+          "audit_max_power_violation_kw": 0.0,
+          "audit_max_soc_violation": 0.0,
+          "audit_terminal_soc_error": 0.0,
+          "audit_total_cost_usd": 18.606785075663584,
+          "cost_abs_diff": 0.0,
+          "max_abs_soc_diff": 0.0,
+          "passes": true,
+          "reference_source_xls": "GM2024_Python/interrupt11-14_dp51.xls",
+          "reference_total_cost_usd": 18.60678507566358
+        }
+      },
+      {
+        "fault_hours_1based": [
+          12,
+          13,
+          14,
+          15
+        ],
+        "meets_gate_target": true,
+        "scenario": "fault_12_15",
+        "solvers": [
+          {
+            "cpu_time_s": 0.003418999999999839,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.756,
+              0.66,
+              0.516,
+              0.324,
+              0.132,
+              0.29200000000000004,
+              0.45199999999999996,
+              0.612,
+              0.772,
+              0.772,
+              0.772,
+              0.58,
+              0.388,
+              0.21200000000000002,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 23.028009297995645,
+            "wall_time_s": 0.0017089629836846143
+          },
+          {
+            "cpu_time_s": 0.11307479999999992,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.5760000000000001,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.774,
+              0.6839999999999999,
+              0.536,
+              0.336,
+              0.136,
+              0.29800000000000004,
+              0.45999999999999996,
+              0.622,
+              0.784,
+              0.784,
+              0.784,
+              0.584,
+              0.384,
+              0.21000000000000002,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 22.908148365155405,
+            "wall_time_s": 0.1110598020022735
+          },
+          {
+            "cpu_time_s": 0.001907799999999904,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.484,
+              0.5,
+              0.516,
+              0.532,
+              0.548,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.565242557145066,
+            "wall_time_s": 0.001907650992507115
+          },
+          {
+            "cpu_time_s": 0.13030419999999987,
+            "exact_nonlinear_cost_usd": 22.90756221649078,
+            "max_constraint_violation": 3.552713678800501e-15,
+            "meets_gate_target": true,
+            "milp_objective_usd": 22.905971260202026,
+            "mip_dual_bound_usd": 22.905971260202026,
+            "mip_rel_gap_pct": 0.006945113904829859,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0015909562887550521,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 22.90756221649078,
+            "wall_time_s": 0.07707658398430794
+          },
+          {
+            "cpu_time_s": 0.025896200000000036,
+            "exact_nonlinear_cost_usd": 22.142385830318823,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 22.140242080318824,
+            "mip_dual_bound_usd": 22.140242080318824,
+            "mip_rel_gap_pct": 0.009681657687777121,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0021437499999983345,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 22.142385830318823,
+            "wall_time_s": 0.015310346003388986
+          }
+        ],
+        "upstream_parity": {
+          "audit_cost_abs_diff": 0.0,
+          "audit_max_power_violation_kw": 0.0,
+          "audit_max_soc_violation": 0.0,
+          "audit_terminal_soc_error": 0.0,
+          "audit_total_cost_usd": 18.565242557145066,
+          "cost_abs_diff": 0.0,
+          "max_abs_soc_diff": 0.0,
+          "passes": true,
+          "reference_source_xls": "GM2024_Python/interrupt12-15_dp51.xls",
+          "reference_total_cost_usd": 18.565242557145066
+        }
+      },
+      {
+        "fault_hours_1based": [
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "meets_gate_target": true,
+        "scenario": "fault_10_15",
+        "solvers": [
+          {
+            "cpu_time_s": 0.0031813000000000535,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.516,
+              0.516,
+              0.676,
+              0.836,
+              0.644,
+              0.45199999999999996,
+              0.26,
+              0.116,
+              0.14800000000000002,
+              0.26,
+              0.42000000000000004,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.708,
+              0.516,
+              0.324,
+              0.132,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 24.495549376443492,
+            "wall_time_s": 0.0015898840210866183
+          },
+          {
+            "cpu_time_s": 0.11116999999999999,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.524,
+              0.524,
+              0.6859999999999999,
+              0.848,
+              0.648,
+              0.44800000000000006,
+              0.248,
+              0.1,
+              0.126,
+              0.252,
+              0.41400000000000003,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.9,
+              0.7,
+              0.5,
+              0.31,
+              0.11,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 24.242228068969645,
+            "wall_time_s": 0.10983032797230408
+          },
+          {
+            "cpu_time_s": 0.0017040999999999862,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.8039999999999999,
+              0.708,
+              0.5640000000000001,
+              0.58,
+              0.596,
+              0.612,
+              0.628,
+              0.644,
+              0.66,
+              0.66,
+              0.66,
+              0.58,
+              0.388,
+              0.21200000000000002,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.702699718126706,
+            "wall_time_s": 0.001703702990198508
+          },
+          {
+            "cpu_time_s": 0.06541019999999986,
+            "exact_nonlinear_cost_usd": 24.24129016836166,
+            "max_constraint_violation": 1.1102230246251565e-16,
+            "meets_gate_target": true,
+            "milp_objective_usd": 24.240711712072905,
+            "mip_dual_bound_usd": 24.240711712072905,
+            "mip_rel_gap_pct": 0.002386243820932995,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0005784562887569678,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 24.24129016836166,
+            "wall_time_s": 0.03825016299379058
+          },
+          {
+            "cpu_time_s": 0.04929589999999995,
+            "exact_nonlinear_cost_usd": 23.291103519795215,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 23.289266019795217,
+            "mip_dual_bound_usd": 23.289266019795217,
+            "mip_rel_gap_pct": 0.0078892784038135,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0018374999999970498,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 23.291103519795215,
+            "wall_time_s": 0.027220599993597716
+          }
+        ],
+        "upstream_parity": {
+          "audit_cost_abs_diff": 0.0,
+          "audit_max_power_violation_kw": 0.0,
+          "audit_max_soc_violation": 0.0,
+          "audit_terminal_soc_error": 0.0,
+          "audit_total_cost_usd": 18.702699718126706,
+          "cost_abs_diff": 0.0,
+          "max_abs_soc_diff": 1.1102230246251565e-16,
+          "passes": true,
+          "reference_source_xls": "GM2024_Python/interrupt10-15_dp51.xls",
+          "reference_total_cost_usd": 18.702699718126706
+        }
+      },
+      {
+        "fault_hours_1based": [
+          18,
+          19,
+          20,
+          21
+        ],
+        "meets_gate_target": true,
+        "scenario": "fault_18_21",
+        "solvers": [
+          {
+            "cpu_time_s": 0.001616599999999968,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.47190448307099,
+            "wall_time_s": 0.0016158680082298815
+          },
+          {
+            "cpu_time_s": 0.14970700000000003,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.5760000000000001,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.9,
+              0.818,
+              0.67,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.632,
+              0.632,
+              0.5640000000000001,
+              0.366,
+              0.202,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.462143557790125,
+            "wall_time_s": 0.1497018929803744
+          },
+          {
+            "cpu_time_s": 0.002137099999999892,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.47190448307099,
+            "wall_time_s": 0.0021357819787226617
+          },
+          {
+            "cpu_time_s": 0.06544170000000005,
+            "exact_nonlinear_cost_usd": 18.46214760070079,
+            "max_constraint_violation": 1.4210854715202004e-13,
+            "meets_gate_target": true,
+            "milp_objective_usd": 18.45961635070079,
+            "mip_dual_bound_usd": 18.45961635070079,
+            "mip_rel_gap_pct": 0.013710485122006639,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0025312499999969873,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 18.46214760070079,
+            "wall_time_s": 0.04420192999532446
+          },
+          {
+            "cpu_time_s": 0.04827300000000001,
+            "exact_nonlinear_cost_usd": 17.9875313485861,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 17.985387598586097,
+            "mip_dual_bound_usd": 17.9853875985861,
+            "mip_rel_gap_pct": 0.011917977839504046,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.002143750000001887,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 17.9875313485861,
+            "wall_time_s": 0.025860186986392364
+          }
+        ],
+        "upstream_parity": null
+      },
+      {
+        "fault_hours_1based": [],
+        "meets_gate_target": true,
+        "scenario": "fault_none",
+        "solvers": [
+          {
+            "cpu_time_s": 0.002535500000000024,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.47190448307099,
+            "wall_time_s": 0.001734643999952823
+          },
+          {
+            "cpu_time_s": 0.12499159999999976,
+            "max_constraint_violation": 1.0658141036401503e-14,
+            "mip_rel_gap_pct": null,
+            "n_steps": 400,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.5760000000000001,
+              0.5760000000000001,
+              0.738,
+              0.9,
+              0.9,
+              0.9,
+              0.818,
+              0.67,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.47,
+              0.632,
+              0.632,
+              0.5640000000000001,
+              0.366,
+              0.202,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N400",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.462143557790125,
+            "wall_time_s": 0.12498649299959652
+          },
+          {
+            "cpu_time_s": 0.0017132999999995846,
+            "max_constraint_violation": 0.0,
+            "mip_rel_gap_pct": null,
+            "n_steps": 50,
+            "optimal": true,
+            "soc_end_of_hour": [
+              0.5,
+              0.58,
+              0.58,
+              0.74,
+              0.9,
+              0.9,
+              0.9,
+              0.82,
+              0.676,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.484,
+              0.612,
+              0.612,
+              0.548,
+              0.356,
+              0.196,
+              0.1,
+              0.1,
+              0.1,
+              0.1
+            ],
+            "solver": "exact_dp_N50_upstream_bug_compat",
+            "status": "OPTIMAL",
+            "total_cost_usd": 18.47190448307099,
+            "wall_time_s": 0.001712835015496239
+          },
+          {
+            "cpu_time_s": 0.07881100000000041,
+            "exact_nonlinear_cost_usd": 18.462147600700792,
+            "max_constraint_violation": 4.163336342344337e-16,
+            "meets_gate_target": true,
+            "milp_objective_usd": 18.459616350700795,
+            "mip_dual_bound_usd": 18.459616350700795,
+            "mip_rel_gap_pct": 0.013710485122006637,
+            "mode": "upstream_parity",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.0025312499999969873,
+            "solver": "scipy_highs_milp_upstream_parity",
+            "status": 0,
+            "total_cost_usd": 18.462147600700792,
+            "wall_time_s": 0.05834628798766062
+          },
+          {
+            "cpu_time_s": 0.0628457,
+            "exact_nonlinear_cost_usd": 17.881142849074095,
+            "max_constraint_violation": 1.4210854715202004e-14,
+            "meets_gate_target": true,
+            "milp_objective_usd": 17.878999099074093,
+            "mip_dual_bound_usd": 17.878999099074093,
+            "mip_rel_gap_pct": 0.011988886941378542,
+            "mode": "engineering_standard",
+            "n_pwl_segments": 60,
+            "optimal": true,
+            "pwl_approximation_gap_usd": 0.002143750000001887,
+            "solver": "scipy_highs_milp_engineering_standard",
+            "status": 0,
+            "total_cost_usd": 17.881142849074095,
+            "wall_time_s": 0.03900484801852144
+          }
+        ],
+        "upstream_parity": null
+      }
+    ],
+    "single_gate_meets_target": true,
+    "wall_time_s": 1.3993750759982504
+  },
+  "stage": "tier0_classical_milp_dp"
+}

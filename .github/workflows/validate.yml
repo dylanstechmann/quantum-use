@@ -72,6 +72,12 @@ jobs:
       - name: Verify EXP-003 circuits, noise engines, searches and data
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: python experiments/EXP-003/test_exp003.py -v
+      - name: Verify microgrid Tier-0 dispatch baselines and frozen receipt
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: python benchmarks/microgrid_tier0/test_microgrid_tier0.py -v
 
   # Keep job ID and Tier-0 setup step names stable for tools/check_scope_drift.py baseline continuity.
   validate-exp004-tier0:
