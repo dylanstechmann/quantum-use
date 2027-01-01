@@ -6,6 +6,8 @@
     "Multi-site workshop, hull-block, or plate-nesting scheduling"
   ],
   "frozen_evidence": {
+    "benchmarks/microgrid_tier0/microgrid_data.json": "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
+    "benchmarks/microgrid_tier0/results.json": "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
     "experiments/EXP-001/results.json": "c01ece178fe66a6fcf1e733700bdc25e822c44bfe4684f69fbe2ddafcc360d31",
     "experiments/EXP-002/instances.json": "863c9855b7f9f5dd5b206905ef5e5374efbce994be30b0561929b31dd26ab308",
@@ -39,7 +41,7 @@
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
   },
   "generated_at_utc": "2027-01-01",
-  "head_commit_at_generation": "dc1462d129389fe5d1aa943f49034114738924ae",
+  "head_commit_at_generation": "265b2b79368b7686bcf5321acfa8d819a2b72cf6",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -76,24 +78,24 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "73fa02b43ae397751ac49b63e4286a7b2b6c13749da9476040415ee177c04e64",
+    ".github/workflows/validate.yml": "1ef3d1c92bf12ef6292ecf861991d2926173ab74ae25d0f015ad851a47c8efe7",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "17904d48873aebaa7074d1c3aa2154af94cacb13a177c0afd6bc2ac7905d88d7",
+    "CANDIDATES.md": "08ff78185a30da654d08327c152e66f03f60d2ea3fc8be29ff4658b2c5d44ef2",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
     "EXPERIMENTS.md": "134e5b35c50b274e3c90826acb6b5350b6e04e514f4ba11b1db5f3bf11c1f4da",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "0fe3457f582a198fb1b532483602e358b0f25ecf69f5d887a3466ad91f206dd6",
-    "ROADMAP.md": "43a4eeaa223663ebcfbad36c826e97e55f3d075cf2504f0d8f4e805e19513d3a",
+    "README.md": "b9f96c8968996c342f1b1a0360c780e5183bc7d7b4a819f9ab79be14f12c1041",
+    "ROADMAP.md": "bff696dfc7f77126c2d30a390a676459bb61745d052c55b527fe34343c7cf97e",
     "benchmarks/microgrid_tier0/microgrid_data.json": "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
-    "benchmarks/microgrid_tier0/microgrid_single.py": "f72d90c1df28f3623d438cc03bfb36f6337668071c2dcebdc4b56532df314cd9",
-    "benchmarks/microgrid_tier0/microgrid_uc.py": "7a6b47d46795b2493bcd28bb15e74d54042bc7791cb110437c61612d7359a502",
+    "benchmarks/microgrid_tier0/microgrid_single.py": "8cadf94431e500360b525f545371bb6ca2ac77a5bbcb469afd3aaa4462a3af13",
+    "benchmarks/microgrid_tier0/microgrid_uc.py": "3f14c5ed23b163bd1f9dfc65c1ad5f9c067c56bcf834536ec76168ac2af8e6cb",
     "benchmarks/microgrid_tier0/requirements.txt": "5e798ace42cfec917c228a36dfd4cd408b4a85426453e86926d377eeed20bb86",
-    "benchmarks/microgrid_tier0/results.json": "b1dee1f0de00f5f39ce0e52cd78313b2da8e3bcd6bccfa94eda4a6adfe5242e5",
-    "benchmarks/microgrid_tier0/run_microgrid_tier0.py": "e1ff8ad4ab0b8cd6b5fa56e4ddc7ff1d9705995515cecaedb2c888761e239d6b",
-    "benchmarks/microgrid_tier0/test_microgrid_tier0.py": "060252fd1f021dec485036a708e3432c577da16c93c36bf790842fc72f39bf13",
+    "benchmarks/microgrid_tier0/results.json": "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d",
+    "benchmarks/microgrid_tier0/run_microgrid_tier0.py": "183e28a0356c3cf2c4a2d4126b7b6ccf573a810b8460bb4b6c2e139586d92809",
+    "benchmarks/microgrid_tier0/test_microgrid_tier0.py": "3bc1b033f5012619526baf97dd162189fbdb84b2e5fd9f73c3da5e23ad6275b1",
     "experiments/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiments/EXP-001.md": "ff19a2cb364bb4a3362533290a1ae41c6a977a97a4422c5b3ab4fe292712700a",
     "experiments/EXP-001/instances.json": "89db395551e33f689ecc1ec116bc121874fbb7882930ccc3952e18fea49b1146",
@@ -157,11 +159,11 @@
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
-    "reviews/2027-01-01-microgrid-tier0-grounding.md": "bd160b5ee24cd32511b70a04a6b4cb250b4095a2c3cb6ccdc14141abe9603adc",
+    "reviews/2027-01-01-microgrid-tier0-grounding.md": "eff19eef16139450467cdba92d967744ad461a386255de982e450e866a9682e5",
     "tests/test_export_ledger_summary.py": "5c8a6958a959b6eafb040af7e907624ed7f810cb61984f4b883e98ec7a941513",
-    "tests/test_scope_drift.py": "a5828444bc0657a42d3a184bd196da879ee927c2cceed5cb787932fbd631464e",
+    "tests/test_scope_drift.py": "c826857194df6b83d1e818903b13eb09cc1bf1dba55f1f8f313a7a2b77411e0d",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
-    "tools/check_scope_drift.py": "d483b6a158b66ddd1448137b1611f925241862e76c196dc6ef154d1361cf373e",
+    "tools/check_scope_drift.py": "19bac66a82d70e0e8dd23d17150c1623694c9e67fdd37df32518e324f2c530e7",
     "tools/export_ledger_summary.py": "4017ca1e754fee7f5b073094cfc2f6bdc74265d787117f45576b35acd1a81fa8",
     "tools/validate_experiments.py": "0c018a387dfb9de76229f9bb6a5fefe2218f6f37a6acbf7245e2946aa2bf72e1"
   },
@@ -317,10 +319,425 @@
         "Exact full-Hilbert QWC-grouped shots for `1-sigma <= 1.6 mHa` (`5/5` seeds; `p_ro = 0` at `p_2q = 0`, `p_ro = 1e-3` with REM on exact noisy state at `p_2q = 1e-4`): `<= 10^6` (`cas4`), `<= 2 * 10^6` (`cas6`), `<= 5 * 10^6` (`cas8`), plus raw vs. REM readout bias and analytical QPE walk-operator counts"
       ],
       "verdict": "worked-no-advantage"
+    },
+    "reviews/2026-10-10-initial-inventory.md": {
+      "claimed_hashes": [],
+      "headings": [
+        "Purpose",
+        "Method",
+        "Findings",
+        "Inventory conclusion",
+        "Attribution and review"
+      ],
+      "kind": "review",
+      "sha256": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841"
+    },
+    "reviews/2026-12-28-portfolio-bottleneck-review.md": {
+      "claimed_hashes": [],
+      "headings": [
+        "Purpose",
+        "Method",
+        "Findings",
+        "Conclusions for `quantum-use`",
+        "Attribution and review"
+      ],
+      "kind": "review",
+      "sha256": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05"
+    },
+    "reviews/2027-01-01-microgrid-tier0-grounding.md": {
+      "claimed_hashes": [
+        "183e28a0356c3cf2c4a2d4126b7b6ccf573a810b8460bb4b6c2e139586d92809",
+        "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
+        "3f14c5ed23b163bd1f9dfc65c1ad5f9c067c56bcf834536ec76168ac2af8e6cb",
+        "5e798ace42cfec917c228a36dfd4cd408b4a85426453e86926d377eeed20bb86",
+        "8cadf94431e500360b525f545371bb6ca2ac77a5bbcb469afd3aaa4462a3af13",
+        "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d"
+      ],
+      "headings": [
+        "Purpose",
+        "Method",
+        "Data and upstream-parity provenance",
+        "Frozen formulations",
+        "Results",
+        "Gate definition and outcome",
+        "Limitations",
+        "Attribution and review"
+      ],
+      "kind": "review",
+      "sha256": "eff19eef16139450467cdba92d967744ad461a386255de982e450e866a9682e5"
     }
   },
-  "schema_version": 2,
+  "schema_version": 3,
   "scripts": {
+    "benchmarks/microgrid_tier0/microgrid_single.py": {
+      "cli_flags": [],
+      "constants": {
+        "CERTIFIED_GAP_REL_TOL": 1e-09,
+        "SINGLE_PWL_SEGMENTS": 24,
+        "SINGLE_SCENARIOS": [
+          [
+            "fault_10_13",
+            [
+              10,
+              11,
+              12,
+              13
+            ]
+          ],
+          [
+            "fault_11_14",
+            [
+              11,
+              12,
+              13,
+              14
+            ]
+          ],
+          [
+            "fault_12_15",
+            [
+              12,
+              13,
+              14,
+              15
+            ]
+          ],
+          [
+            "fault_10_15",
+            [
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          ],
+          [
+            "fault_18_21",
+            [
+              18,
+              19,
+              20,
+              21
+            ]
+          ],
+          [
+            "fault_none",
+            []
+          ]
+        ]
+      },
+      "functions": [
+        "_evaluate_stage_upstream_vec",
+        "certified_gap",
+        "evaluate_soc_trajectory_upstream",
+        "evaluate_stage_upstream",
+        "pwl_max_error_bound_usd",
+        "pwl_max_error_usd_per_hour",
+        "solve_single_dp",
+        "solve_single_milp",
+        "verify_single_milp_solution"
+      ]
+    },
+    "benchmarks/microgrid_tier0/microgrid_uc.py": {
+      "cli_flags": [],
+      "constants": {
+        "BASE_MMG_SEED": 20261230,
+        "BESS_KWH_RANGE": [
+          120.0,
+          200.0
+        ],
+        "BESS_POWER_FRAC": 0.18,
+        "CERTIFIED_GAP_REL_TOL": 1e-09,
+        "CPSAT_APPROVED_COST_UNIT_USD": 0.001,
+        "CPSAT_NUM_SEARCH_WORKERS": 1,
+        "CPSAT_OBJECTIVE_UNIT_NOTE": "CP-SAT solves in 1e-9 USD objective units, not the approved 1e-3 millidollar unit. At 1e-3 the 0.056-0.093 USD/kWh tariff coefficients are only 5-10 md per 0.1 kWh unit, so integer rounding is up to 0.5 md (up to 10% relative), which exceeds the 0.50% certification target and can move the model bound off the exact optimum. 1e-9 USD is the coarsest unit that keeps every tariff (7 decimals, 0.90 feed-in adds one more) and cost coefficient exact, so the solved objective equals the exact objective and the bound stays valid.",
+        "CPSAT_OBJECTIVE_UNIT_USD": 1e-09,
+        "CPSAT_POWER_UNIT_KW": 0.1,
+        "CPSAT_RANDOM_SEED": 42,
+        "CPSAT_RELATIVE_GAP_LIMIT": 0.0001,
+        "DG_MAX_KW_RANGE": [
+          85.0,
+          115.0
+        ],
+        "DG_MIN_KW_RANGE": [
+          25.0,
+          35.0
+        ],
+        "DG_RAMP_KW": 35.0,
+        "DG_SHUTDOWN_USD_RANGE": [
+          1.5,
+          3.0
+        ],
+        "DG_STARTUP_USD_RANGE": [
+          4.0,
+          8.0
+        ],
+        "FEEDER_CAP_LOAD_FRAC": 0.55,
+        "FEEDER_CAP_OFFPEAK_FRAC": 1.0,
+        "FEED_IN_TARIFF_RATIO": 0.9,
+        "LOAD_SCALE_RANGE": [
+          0.8,
+          1.25
+        ],
+        "MIN_DOWN_HOURS": 2,
+        "MIN_UP_HOURS": 3,
+        "MMG_PWL_SEGMENTS": 24,
+        "MMG_UC_SWEEP_GRID": [
+          [
+            1,
+            24,
+            [
+              0,
+              1,
+              2
+            ],
+            true
+          ],
+          [
+            4,
+            24,
+            [
+              0,
+              1,
+              2
+            ],
+            true
+          ],
+          [
+            8,
+            24,
+            [
+              0,
+              1,
+              2
+            ],
+            true
+          ],
+          [
+            16,
+            24,
+            [
+              0,
+              1,
+              2
+            ],
+            false
+          ],
+          [
+            8,
+            72,
+            [
+              0,
+              1,
+              2
+            ],
+            false
+          ],
+          [
+            16,
+            168,
+            [
+              0,
+              1
+            ],
+            false
+          ],
+          [
+            32,
+            168,
+            [
+              0,
+              1
+            ],
+            false
+          ]
+        ],
+        "PEAK_HOUR_NET_LOAD_FRAC": 0.8,
+        "PWL_SEGMENT_RANGE": [
+          4,
+          240
+        ],
+        "REN_SCALE_RANGE": [
+          0.75,
+          1.25
+        ],
+        "SOC_END_MIN": 0.2,
+        "SOC_INIT_RANGE": [
+          0.4,
+          0.6
+        ],
+        "SPINNING_RESERVE_FRAC": 0.15,
+        "TIE_LIMIT_KW": 150.0
+      },
+      "functions": [
+        "_cpsat_failure_record",
+        "_highs_failure_record",
+        "_peak_hour_mask",
+        "_validate_segment_count",
+        "battery_discharge_availability_kw",
+        "build_cpsat_solver",
+        "certified_gap",
+        "cpsat_tariff_quantization",
+        "generate_mmg_uc_instance",
+        "pwl_max_error_bound_usd",
+        "pwl_max_error_usd_per_hour",
+        "solve_mmg_uc_cpsat",
+        "solve_mmg_uc_highs",
+        "verify_mmg_uc_solution"
+      ]
+    },
+    "benchmarks/microgrid_tier0/run_microgrid_tier0.py": {
+      "cli_flags": [
+        "--output",
+        "--verify-receipt"
+      ],
+      "constants": {
+        "BENCHMARK_ID": "MICROGRID-TIER0",
+        "GATE_DEFINITION": "Uniform pre-committed criterion: a solver run meets the target when its certified nonlinear gap (exact nonlinear incumbent cost versus that solver's valid dual/best bound) is <= 0.50% AND its measured solver-call time is <= 60.0 s (no grace period; a full-limit run measured just above 60 s fails). Escalation is triggered when (a) a single-microgrid scenario fails the criterion in either MILP mode (upstream_parity and engineering_standard are both required), or (b) any pre-committed MMG-UC instance (M, T, seed) fails the criterion under every solver scheduled on that instance. No seed aggregation is applied: individual failing runs are listed explicitly, and incomplete coverage is rejected rather than passing.",
+        "GATE_TARGET_CERTIFIED_GAP_PCT": 0.5,
+        "GATE_TIME_LIMIT_S": 60.0,
+        "MAX_RECEIPT_BYTES": 67108864,
+        "MICROGRID_DATA_SHA256": "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
+        "MMG_MIP_REL_GAP": 0.0001,
+        "MMG_RUN_REQUIRED_FIELDS": [
+          "solver",
+          "n_microgrids",
+          "horizon_hours",
+          "seed",
+          "status",
+          "optimal",
+          "has_incumbent",
+          "n_pwl_segments",
+          "solver_mip_gap_pct",
+          "certified_nonlinear_gap_pct",
+          "pwl_error_bound_usd",
+          "gap_meets_target",
+          "latency_meets_target",
+          "meets_gate_target",
+          "build_time_s",
+          "solve_time_s",
+          "wall_time_s",
+          "cpu_time_s"
+        ],
+        "MMG_SOLVER_NAMES": [
+          "scipy_highs_milp",
+          "ortools_cpsat"
+        ],
+        "MMG_TIME_LIMIT_S": 60.0,
+        "PARITY_ATOL": 1e-09,
+        "SCHEMA_VERSION": 2,
+        "SINGLE_DP_REQUIRED_FIELDS": [
+          "solver",
+          "n_steps",
+          "status",
+          "optimal",
+          "total_cost_usd",
+          "solver_mip_gap_pct",
+          "max_constraint_violation",
+          "build_time_s",
+          "solve_time_s",
+          "wall_time_s",
+          "cpu_time_s"
+        ],
+        "SINGLE_DP_STEPS": [
+          50,
+          400
+        ],
+        "SINGLE_MILP_MODES": [
+          "upstream_parity",
+          "engineering_standard"
+        ],
+        "SINGLE_MILP_REQUIRED_FIELDS": [
+          "solver",
+          "mode",
+          "status",
+          "optimal",
+          "has_incumbent",
+          "total_cost_usd",
+          "exact_nonlinear_cost_usd",
+          "milp_objective_usd",
+          "mip_dual_bound_usd",
+          "pwl_approximation_gap_usd",
+          "pwl_error_bound_usd",
+          "solver_mip_gap_pct",
+          "certified_nonlinear_gap_pct",
+          "max_constraint_violation",
+          "n_pwl_segments",
+          "gap_meets_target",
+          "latency_meets_target",
+          "meets_gate_target",
+          "build_time_s",
+          "solve_time_s",
+          "wall_time_s",
+          "cpu_time_s"
+        ],
+        "SINGLE_MILP_TIME_LIMIT_S": 60.0,
+        "SINGLE_MIP_REL_GAP": 0.0001,
+        "SINGLE_SOLVER_NAMES": [
+          "exact_dp_N50",
+          "exact_dp_N400",
+          "exact_dp_N50_upstream_bug_compat",
+          "scipy_highs_milp_upstream_parity",
+          "scipy_highs_milp_engineering_standard"
+        ],
+        "SOURCE_FILES": [
+          "microgrid_single.py",
+          "microgrid_uc.py",
+          "run_microgrid_tier0.py",
+          "requirements.txt"
+        ],
+        "STAGE": "tier0_classical_milp_dp",
+        "_THREAD_ENV_VARS": [
+          "OPENBLAS_NUM_THREADS",
+          "OMP_NUM_THREADS",
+          "MKL_NUM_THREADS",
+          "VECLIB_MAXIMUM_THREADS",
+          "BLIS_NUM_THREADS",
+          "NUMEXPR_NUM_THREADS"
+        ]
+      },
+      "functions": [
+        "_check_fields",
+        "_failed_record",
+        "_gate_flag_consistency",
+        "_gate_targets",
+        "_is_symlink_or_junction",
+        "_read_loadavg",
+        "_reject_json_constant",
+        "_require",
+        "_require_consistent_certification",
+        "_resolve_git_executable",
+        "_run_one_mmg_solver",
+        "_run_reason",
+        "_standardize_cpsat_record",
+        "_standardize_dp_record",
+        "_standardize_highs_record",
+        "_standardize_single_milp_record",
+        "_with_gate_targets",
+        "certification_status_of",
+        "check_thread_environment",
+        "collect_provenance",
+        "evaluate_gate",
+        "expected_mmg_runs",
+        "load_strict_json_text",
+        "load_verified_data",
+        "main",
+        "read_bounded_regular_json",
+        "render_results_json_bytes",
+        "run_benchmark",
+        "run_mmg_uc",
+        "run_single_microgrid",
+        "sha256_bytes",
+        "sha256_file",
+        "validate_mmg_coverage",
+        "validate_output_path",
+        "validate_single_coverage",
+        "verify_receipt_object",
+        "write_new_bytes"
+      ]
+    },
     "experiments/EXP-001/run_exp001.py": {
       "cli_flags": [
         "--instances",
@@ -1012,7 +1429,7 @@
   },
   "tests": {
     "benchmarks/microgrid_tier0/test_microgrid_tier0.py": {
-      "assertions": 206,
+      "assertions": 511,
       "methods": [
         "test_pinned_data_hash",
         "test_requirements_hash",
@@ -1030,11 +1447,16 @@
         "test_upstream_parity_within_half_percent_of_dp400",
         "test_engineering_not_below_upstream",
         "test_solutions_are_certified",
+        "test_pwl_envelope_error_is_bounded_and_measured",
         "test_invalid_arguments_rejected",
         "test_verifier_rejects_crafted_violations",
         "test_deterministic_for_same_seed",
         "test_different_seed_differs",
-        "test_shapes_and_invariants",
+        "test_restored_generator_ranges",
+        "test_shapes_and_feeder_and_reserve_protocol",
+        "test_peak_hours_cover_every_day",
+        "test_restored_islanding_windows_and_uc_constants",
+        "test_multi_day_horizons",
         "test_invalid_arguments_rejected",
         "test_all_zero_schedule_is_feasible",
         "test_rejects_microgrid_power_balance",
@@ -1042,6 +1464,10 @@
         "test_rejects_soc_dynamics",
         "test_rejects_feeder_capacity",
         "test_rejects_spinning_reserve_shortfall",
+        "test_reserve_availability_never_double_counts_discharge",
+        "test_rejects_reserve_built_on_already_discharged_power",
+        "test_battery_availability_counts_toward_reserve",
+        "test_dg_headroom_counts_toward_reserve",
         "test_rejects_simultaneous_charge_discharge",
         "test_rejects_min_up_time",
         "test_rejects_ramp_limit",
@@ -1049,26 +1475,69 @@
         "test_rejects_non_binary_commitment",
         "test_m1_solved_and_verified",
         "test_m4_solved_and_verified",
-        "test_m1_cpsat_matches_highs",
-        "test_m4_cpsat_matches_highs",
+        "test_measured_pwl_gap_within_analytic_bound",
+        "test_certified_gap_is_not_the_raw_solver_gap",
+        "test_configured_settings_are_the_approved_ones",
+        "test_solver_uses_single_worker_and_fixed_seed",
+        "test_objective_unit_is_declared_and_justified",
+        "test_m1_cpsat_record_is_well_formed_and_fail_closed",
+        "test_uniform_criterion_flags",
+        "test_time_limit_run_can_still_pass",
+        "test_raw_solver_gap_does_not_decide_the_gate",
+        "test_any_instance_escalates",
+        "test_one_solver_meeting_prevents_escalation",
+        "test_single_scenario_failure_escalates",
+        "test_single_latency_failure_escalates",
+        "test_worst_case_metrics_recorded",
+        "test_complete_synthetic_receipt_verifies",
+        "test_empty_receipt_rejected",
+        "test_empty_single_section_rejected_on_its_own",
+        "test_empty_mmg_section_rejected_on_its_own",
+        "test_partial_single_coverage_rejected",
+        "test_duplicate_single_scenario_rejected",
+        "test_missing_single_milp_mode_rejected",
+        "test_extra_single_scenario_rejected",
+        "test_partial_mmg_coverage_rejected",
+        "test_duplicate_mmg_run_rejected",
+        "test_extra_mmg_run_rejected",
+        "test_missing_grid_point_rejected",
+        "test_duplicate_grid_point_rejected",
+        "test_extra_grid_point_rejected",
+        "test_cpsat_presence_enforced",
+        "test_tampered_gate_flags_rejected",
+        "test_gate_recompute_mismatch_rejected",
+        "test_missing_operational_or_provenance_fields_rejected",
+        "test_solver_exception_becomes_failed_record",
+        "test_failed_record_satisfies_receipt_fields",
+        "test_sweep_continues_after_failure",
+        "test_certified_gap_helper_cases",
+        "test_missing_bound_is_not_substituted",
+        "test_receipt_rejects_recomputed_gap_mismatch",
+        "test_receipt_rejects_bound_above_incumbent",
+        "test_receipt_rejects_missing_incumbent_cost",
+        "test_missing_invalid_above_incumbent_dual_fails_gate_for_single_and_mmg",
+        "test_tampered_certified_gap_rejected_by_verify_receipt_cli",
+        "test_highs_only_instance_escalates_on_highs_miss",
+        "test_gate_reason_and_counts_are_checked",
+        "test_untimed_failure_is_diagnosed",
+        "test_generator_islanded_power_guard_holds",
+        "test_configured_run_count_matches_grid",
+        "test_small_instances_have_incumbents",
+        "test_thread_environment_checked",
         "test_validate_output_path_guards",
         "test_write_new_bytes_creates_and_refuses_overwrite",
         "test_main_output_existing_path_exits_2",
         "test_strict_json_rejects_non_finite",
         "test_render_canonical_roundtrip",
         "test_read_bounded_regular_json_rejects_symlink_fifo_and_oversize",
-        "test_synthetic_receipt_verification",
+        "test_synthetic_receipt_verification_cli",
         "test_synthetic_receipt_rejects_tampered_hashes",
-        "test_receipt_verification_mixed_seed_robust_failure_consistency",
-        "test_gate_evaluator_robust_failure",
-        "test_gate_evaluator_mixed_seed_is_not_robust_failure",
-        "test_gate_evaluator_family_solved",
         "test_results_hash_canonical_and_verify_cli",
         "test_receipt_provenance_and_frozen_constants",
         "test_receipt_gate_and_tables",
         "test_live_replay_matches_receipt"
       ],
-      "skip_markers": 0
+      "skip_markers": 1
     },
     "experiments/EXP-001/test_exp001.py": {
       "assertions": 67,
@@ -1207,7 +1676,7 @@
       "skip_markers": 0
     },
     "tests/test_scope_drift.py": {
-      "assertions": 201,
+      "assertions": 235,
       "methods": [
         "test_clean_fixture_passes_with_no_findings",
         "test_removed_test_method_fails",
@@ -1216,6 +1685,13 @@
         "test_changed_threshold_fails",
         "test_changed_frozen_evidence_fails",
         "test_fcidump_files_are_tracked_as_frozen_evidence",
+        "test_benchmark_and_review_groups_are_recorded_without_verdict_fields",
+        "test_benchmark_receipt_change_is_frozen_evidence_failure",
+        "test_benchmark_script_pins_functions_constants_and_cli_options",
+        "test_review_note_hash_citation_and_heading_removal_fail",
+        "test_review_note_prose_edit_is_review_only",
+        "test_review_note_records_reject_incomplete_fields",
+        "test_pre_v3_manifests_without_benchmark_and_review_groups_stay_valid",
         "test_annotated_runner_constants_are_tracked_and_checked",
         "test_removed_hash_claim_fails",
         "test_shortened_limitations_fail",
@@ -1265,7 +1741,8 @@
         "test_ignored_inventory_requires_a_git_checkout",
         "test_new_unignored_file_anywhere_is_listed",
         "test_shallow_clone_skips_history_ancestry_check",
-        "test_rewritten_history_fails"
+        "test_rewritten_history_fails",
+        "test_missing_baseline_commit_adds_a_squash_diagnostic"
       ],
       "skip_markers": 2
     },
@@ -1492,6 +1969,12 @@
         "job": "validate",
         "name": "Verify EXP-003 circuits, noise engines, searches and data",
         "run": "python experiments/EXP-003/test_exp003.py -v"
+      },
+      {
+        "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",
+        "job": "validate",
+        "name": "Install microgrid Tier-0 benchmark dependencies",
+        "run": "python -m pip install --only-binary=:all: -r benchmarks/microgrid_tier0/requirements.txt"
       },
       {
         "if": "matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'",

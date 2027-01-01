@@ -7,7 +7,17 @@ the reviewed state of the project's scope documents: experiment reports and
 their preregistered thresholds, verdicts, decisions and artifact hashes; the
 experiment index; candidate ideas; test methods and skip markers; validator
 diagnostic rules; CI workflow steps and permissions; experiment-runner limits;
+benchmark receipts, benchmark scripts and review notes (schema 3 and later);
 and agent instruction files.
+
+``SCHEMA_VERSION`` 3 adds three benchmark/review groups on top of schema 2:
+``benchmarks/**/*.json`` and ``*.fcidump`` files are frozen evidence, other
+``benchmarks/**/*.py`` files are pinned scripts, and ``reviews/*.md`` plus
+``benchmarks/**/*.md`` are review notes whose cited artifact hashes and section
+headings stay pinned (their prose is review-only, with no experiment verdict
+fields). Manifests recorded at schema 1 or 2 stay readable: they simply do not
+carry those groups, and the extra groups are only derived when the manifest
+itself declares schema 3.
 
 It reports two severities:
 
@@ -57,8 +67,8 @@ __all__ = (
     "main",
 )
 
-SCHEMA_VERSION = 2
-SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+SCHEMA_VERSION = 3
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
 BASELINE_FILENAME = "scope-baseline.json"
 GIT_TIMEOUT_S = 30
 
@@ -95,6 +105,7 @@ PROTECTED_GLOBS = (
     "reviews/*.md",
     "experiments/*.md",
     "experiments/*/**/*",
+    "benchmarks/**/*",
     "tests/**/*",
     "tools/**/*",
 )
@@ -253,8 +264,19 @@ def _field_values(text: str) -> dict[str, str]:
     return fields
 
 
-def parse_report(path: Path) -> dict:
+def parse_report(path: Path, *, kind: str = "experiment") -> dict:
     text = path.read_text(encoding="utf-8", errors="replace")
+    headings = [title.strip() for title in HEADING_RE.findall(text)]
+    claimed_hashes = sorted({digest.lower() for digest in HASH_RE.findall(text)})
+    if kind == "review":
+        # Review notes cite receipts and section structure; they have no preregistered
+        # hypothesis, threshold table or verdict, so validation must not ask for them.
+        return {
+            "kind": "review",
+            "sha256": sha256_file(path),
+            "headings": headings,
+            "claimed_hashes": claimed_hashes,
+        }
     fields = _field_values(text)
     threshold_rows = _markdown_table_rows(text, "useful threshold")
     thresholds: list[str] = []
@@ -262,7 +284,6 @@ def parse_report(path: Path) -> dict:
         for key, cell in row.items():
             if "useful threshold" in key and cell:
                 thresholds.append(_normalize(cell))
-    headings = [title.strip() for title in HEADING_RE.findall(text)]
     return {
         "sha256": sha256_file(path),
         "verdict": _normalize_value(fields.get("Verdict", "")),
@@ -274,7 +295,7 @@ def parse_report(path: Path) -> dict:
         "limitations_length": len(fields.get("Limitations", "")),
         "change_decision_length": len(fields.get("What would change the decision", "")),
         "headings": headings,
-        "claimed_hashes": sorted({digest.lower() for digest in HASH_RE.findall(text)}),
+        "claimed_hashes": claimed_hashes,
     }
 
 
@@ -899,24 +920,58 @@ def _is_text_scope_file(relative: str) -> bool:
 
 def _file_groups(protected: list[str], schema_version: int = SCHEMA_VERSION) -> dict[str, list[str]]:
     evidence_suffixes = (".json", ".fcidump") if schema_version >= 2 else (".json",)
+    frozen_evidence = [
+        path for path in protected
+        if path.startswith("experiments/") and path.endswith(evidence_suffixes) and path.count("/") >= 2
+    ]
+    reports = [
+        path for path in protected
+        if path.startswith("experiments/") and path.endswith(".md") and path.count("/") == 1
+    ]
+    scripts = [
+        path for path in protected
+        if path.startswith("experiments/") and path.endswith(".py") and not Path(path).name.startswith("test_")
+    ]
+    if schema_version >= 3:
+        # Benchmark receipts and review notes are pinned only from schema 3 onward so that
+        # manifests recorded before those groups existed still validate unchanged.
+        frozen_evidence.extend(
+            path for path in protected
+            if _nested_under(path, "benchmarks/") and path.endswith(evidence_suffixes)
+        )
+        reports.extend(
+            path for path in protected
+            if _nested_under(path, "benchmarks/") and path.endswith(".md")
+        )
+        reports.extend(
+            path for path in protected
+            if path.startswith("reviews/") and path.endswith(".md") and path.count("/") == 1
+        )
+        scripts.extend(
+            path for path in protected
+            if _nested_under(path, "benchmarks/") and path.endswith(".py") and not Path(path).name.startswith("test_")
+        )
     return {
-        "frozen_evidence": [
-            path for path in protected
-            if path.startswith("experiments/") and path.endswith(evidence_suffixes) and path.count("/") >= 2
-        ],
-        "reports": [
-            path for path in protected
-            if path.startswith("experiments/") and path.endswith(".md") and path.count("/") == 1
-        ],
+        "frozen_evidence": frozen_evidence,
+        "reports": reports,
         "tests": [
             path for path in protected
             if (path.startswith("tests/test_") or "/test_" in path) and path.endswith(".py")
         ],
-        "scripts": [
-            path for path in protected
-            if path.startswith("experiments/") and path.endswith(".py") and not Path(path).name.startswith("test_")
-        ],
+        "scripts": scripts,
     }
+
+
+def _nested_under(path: str, prefix: str) -> bool:
+    """True for ``prefix/**/*`` matches: a file below a direct child of ``prefix``."""
+    return path.startswith(prefix) and "/" in path[len(prefix):]
+
+
+def _report_kind(relative: str) -> str:
+    """Experiment reports carry preregistered fields; benchmark and review notes do not."""
+    if relative.startswith("reviews/") or relative.startswith("benchmarks/"):
+        return "review"
+    return "experiment"
 
 
 def collect_state(root: Path) -> dict:
@@ -924,7 +979,9 @@ def collect_state(root: Path) -> dict:
     protected_files = {relative: sha256_file(root / relative) for relative in protected}
     groups = _file_groups(protected)
     frozen_evidence = {relative: protected_files[relative] for relative in groups["frozen_evidence"]}
-    reports = {relative: parse_report(root / relative) for relative in groups["reports"]}
+    reports = {
+        relative: parse_report(root / relative, kind=_report_kind(relative)) for relative in groups["reports"]
+    }
     ledger = parse_ledger(root / "EXPERIMENTS.md")
     candidates = parse_candidates(root / "CANDIDATES.md")
     tests = {relative: parse_test_file(root / relative) for relative in groups["tests"]}
@@ -1033,12 +1090,33 @@ def _first_execution(before: str | None, after: str | None) -> bool:
     return before == "planned" and after in EXECUTED_VERDICTS
 
 
+def _compare_review_note(relative: str, base_note: dict, current: dict, findings: list[dict]) -> None:
+    current_hashes = set(current.get("claimed_hashes", []))
+    for digest in base_note.get("claimed_hashes", []):
+        if digest not in current_hashes:
+            _finding(
+                findings,
+                "fail",
+                "review-note-hash-claim",
+                f"{relative}: baseline artifact hash {digest[:16]}... is no longer cited",
+            )
+    current_headings = set(current.get("headings", []))
+    for heading in base_note.get("headings", []):
+        if heading not in current_headings:
+            _finding(findings, "fail", "review-note-heading", f"{relative}: section heading {heading!r} was removed")
+    if base_note.get("sha256") != current.get("sha256"):
+        _finding(findings, "review", "review-note-text", f"{relative}: review note text changed since baseline")
+
+
 def _compare_reports(baseline: dict, state: dict, findings: list[dict]) -> None:
     base_reports = baseline.get("reports", {})
     for relative, base_report in base_reports.items():
         current = state["reports"].get(relative)
         if current is None:
             _finding(findings, "fail", "report-removed", f"{relative}: baseline report is missing")
+            continue
+        if base_report.get("kind", "experiment") == "review":
+            _compare_review_note(relative, base_report, current, findings)
             continue
         executed = _first_execution(base_report.get("verdict"), current.get("verdict"))
         if executed:
@@ -1456,12 +1534,26 @@ def _check_history(root: Path, commits: list[str], ref_label: str, findings: lis
             continue
         if ancestor.returncode == 1:
             reason = "is not an ancestor of HEAD"
+            missing = False
         else:
             present = _git(root, ["cat-file", "-e", f"{commit}^{{commit}}"])
             if present is None or present.returncode == 0:
                 raise ScopeCheckError(f"git merge-base failed for {commit[:12]}")
             reason = "is missing from git history"
+            missing = True
         _finding(findings, "fail", "history-rewritten", f"baseline commit {commit[:12]} {reason} ({ref_label})")
+        if missing:
+            # A squash, rebase or content filter also removes the object. Keep the failure
+            # and add the likely cause plus the recovery path for the reader.
+            _finding(
+                findings,
+                "review",
+                "history-squashed",
+                f"baseline commit {commit[:12]} is absent from this checkout's object database: "
+                "a squash, rebase or filtered clone does this (see README, squash recovery). "
+                "Restore the original commit, or review the full diff and regenerate the baseline "
+                "with --write-baseline --force",
+            )
 
 
 def _review_git_trees(root: Path, commit: str, findings: list[dict]) -> None:
@@ -1590,6 +1682,17 @@ def _validate_baseline_records(baseline: dict, label: str) -> None:
             raise ScopeCheckError(f"{label}.frozen_evidence[{path!r}]: digest does not match the protected file")
     for path, report in baseline["reports"].items():
         where = f"{label}.reports[{path!r}]"
+        kind = report.get("kind", "experiment") if isinstance(report, dict) else "experiment"
+        if kind == "review":
+            # A review note pins its cited hashes, headings and bytes; experiment verdict
+            # fields do not apply to it and must not be required.
+            _require_record(report, where, sha256=_is_digest, headings=_is_string_list,
+                            claimed_hashes=_is_string_list)
+            if report["sha256"] != files[path]:
+                raise ScopeCheckError(f"{where}.sha256: digest does not match the protected file")
+            continue
+        if kind != "experiment":
+            raise ScopeCheckError(f"{where}.kind: expected 'experiment' or 'review'")
         _require_record(
             report, where, sha256=_is_digest, verdict=_is_string, project_decision=_is_string,
             execution_type=_is_string, human_review=_is_string, thresholds=_is_string_list,

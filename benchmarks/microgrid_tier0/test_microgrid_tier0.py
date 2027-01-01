@@ -15,7 +15,7 @@ inputs, and replay the single-microgrid and M=1/M=4 MMG-UC seed-0 solves using t
 configured (not hardcoded) time limits and solver settings.
 
 ``FROZEN_RECEIPT_PENDING_REGENERATION`` guards the frozen-receipt class. It is ``False``
-for the committed restored-protocol receipt (generated at commit ``0490d16`` on a clean
+for the committed restored-protocol receipt (generated at commit ``265b2b7`` on a clean
 tree); a receipt that has not yet been regenerated must set it back to ``True`` rather
 than deleting or weakening these checks.
 """
@@ -60,12 +60,13 @@ PARITY_ATOL = 1e-9
 RESULTS_PATH = BENCH_DIR / "results.json"
 REVIEW_NOTE_PATH = REPO_ROOT / "reviews" / "2027-01-01-microgrid-tier0-grounding.md"
 
-# Frozen-receipt expectations for the restored approved protocol, regenerated on a clean tree at
-# commit 0490d16. Update RESULTS_SHA256, RESULTS_BYTES and FROZEN_COMMIT together with a new
-# clean-tree receipt; FROZEN_RECEIPT_PENDING_REGENERATION stays False only while they agree.
-RESULTS_SHA256 = "0e3465a2738a421ae80933ec1578ee1f76186674b17be1bd06b8838ae0171c4f"
-RESULTS_BYTES = 107411
-FROZEN_COMMIT = "0490d161c77c63fac1d5da88129e3ccc7ad65eb1"
+# Frozen-receipt expectations for the restored approved protocol with the all-failing-runs gate
+# reason, regenerated on a clean tree at commit 265b2b7. Update RESULTS_SHA256, RESULTS_BYTES and
+# FROZEN_COMMIT together with a new clean-tree receipt; FROZEN_RECEIPT_PENDING_REGENERATION stays
+# False only while they agree.
+RESULTS_SHA256 = "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d"
+RESULTS_BYTES = 107256
+FROZEN_COMMIT = "265b2b79368b7686bcf5321acfa8d819a2b72cf6"
 FROZEN_RECEIPT_PENDING_REGENERATION = False
 _pending_receipt = unittest.skipIf(
     FROZEN_RECEIPT_PENDING_REGENERATION,
@@ -2304,9 +2305,9 @@ class TestFrozenReceipt(unittest.TestCase):
         self.assertIn("12 failing solver run(s) recorded", gate["reason"])
         self.assertIn("7 strict-unsolved run(s) recorded", gate["reason"])
         self.assertIn("7 MMG-UC instance(s) miss it", gate["reason"])
-        self.assertAlmostEqual(gate["worst_case_solve_time_s"], 61.041166952985805, places=9)
-        self.assertAlmostEqual(gate["worst_case_wall_time_s"], 61.4934024780232, places=9)
-        self.assertAlmostEqual(gate["worst_case_certified_gap_pct"], 1.3253258324622255, places=9)
+        self.assertAlmostEqual(gate["worst_case_solve_time_s"], 125.2410159779829, places=9)
+        self.assertAlmostEqual(gate["worst_case_wall_time_s"], 126.1454350699787, places=9)
+        self.assertAlmostEqual(gate["worst_case_certified_gap_pct"], 3.9239843604725677, places=9)
 
         single_header = (
             "| Scenario | DP N=50 bug-fixed | DP N=400 bug-fixed | "
@@ -2473,10 +2474,10 @@ class TestFrozenReceipt(unittest.TestCase):
             for run in runs
             if run.get("pwl_approximation_gap_usd") is not None
         ]
-        self.assertEqual(len(mmg_pwl), 27)
+        self.assertEqual(len(mmg_pwl), 26)
         for label, pairs in (
             ("Single microgrid (12 MILP runs)", single_pwl),
-            ("MMG-UC (27 certified runs)", mmg_pwl),
+            (f"MMG-UC ({len(mmg_pwl)} certified runs)", mmg_pwl),
         ):
             max_gap = max(gap for gap, _ in pairs)
             max_bound = max(bound for _, bound in pairs)

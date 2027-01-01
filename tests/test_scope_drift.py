@@ -90,6 +90,44 @@ def main():
     return parser.parse_args([])
 """
 
+BENCH_SCRIPT = """import argparse
+
+DEFAULT_REPEATS = 3
+GATE_LIMIT = 0.5
+
+
+def run_suite(receipts):
+    return len(receipts)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", required=True)
+    return parser.parse_args([])
+"""
+
+BENCH_NOTE = """# Demo benchmark note
+
+## Scope
+
+Receipt: `SHA-256: {receipt_hash}`
+
+## Result
+
+Frozen demo receipt.
+"""
+
+REVIEW_NOTE = """# Demo review note
+
+## Record
+
+- **Scope:** demo benchmark
+
+## Findings
+
+The receipt digest is `{receipt_hash}` and the gate outcome is demo-only.
+"""
+
 WORKFLOW = """name: Validate experiment ledger
 
 on:
@@ -270,6 +308,144 @@ class ScopeDriftTests(unittest.TestCase):
         self.assertIn(fc_rel, baseline["frozen_evidence"])
         write_text(self.root, fc_rel, " &FCI NORB=2,NELEC=2,MS2=0,\n  ISYM=2,\n &END\n")
         self.assertIn("frozen-evidence", self.fail_codes())
+
+    def rewrite_baseline(self):
+        self.baseline_path.write_text(
+            json.dumps(csd.build_baseline(self.root), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def add_benchmark_and_review_fixture(self):
+        receipt = b'{"receipt": true}\n'
+        (self.root / "benchmarks" / "demo_bench").mkdir(parents=True, exist_ok=True)
+        (self.root / "benchmarks" / "demo_bench" / "results.json").write_bytes(receipt)
+        write_text(self.root, "benchmarks/demo_bench/run_demo_bench.py", BENCH_SCRIPT)
+        receipt_hash = csd.sha256_bytes(receipt)
+        write_text(self.root, "benchmarks/demo_bench/README.md", BENCH_NOTE.format(receipt_hash=receipt_hash))
+        write_text(self.root, "reviews/2026-12-30-demo-review.md", REVIEW_NOTE.format(receipt_hash=receipt_hash))
+        self.rewrite_baseline()
+
+    def test_benchmark_and_review_groups_are_recorded_without_verdict_fields(self):
+        self.add_benchmark_and_review_fixture()
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        self.assertEqual(baseline["schema_version"], 3)
+        self.assertIn("benchmarks/demo_bench/results.json", baseline["frozen_evidence"])
+        self.assertIn("benchmarks/demo_bench/run_demo_bench.py", baseline["scripts"])
+        for note in ("benchmarks/demo_bench/README.md", "reviews/2026-12-30-demo-review.md"):
+            record = baseline["reports"][note]
+            self.assertEqual(record["kind"], "review")
+            self.assertNotIn("verdict", record)
+            self.assertNotIn("preregistered_text", record)
+        self.assertEqual([], self.findings())
+        self.assertEqual(self.run_cli("--strict")[0], 0)
+
+    def test_benchmark_receipt_change_is_frozen_evidence_failure(self):
+        self.add_benchmark_and_review_fixture()
+        write_text(self.root, "benchmarks/demo_bench/results.json", '{"receipt": false}\n')
+        self.assertIn("frozen-evidence", self.fail_codes())
+
+    def test_benchmark_script_pins_functions_constants_and_cli_options(self):
+        self.add_benchmark_and_review_fixture()
+        self.edit(
+            "benchmarks/demo_bench/run_demo_bench.py",
+            '    parser.add_argument("--output", required=True)\n',
+            "",
+        )
+        self.assertIn("script-cli-option-removed", self.fail_codes())
+
+        self.edit("benchmarks/demo_bench/run_demo_bench.py", "DEFAULT_REPEATS = 3", "DEFAULT_REPEATS = 1")
+        self.assertIn("script-constant-lowered", self.fail_codes())
+
+        self.edit(
+            "benchmarks/demo_bench/run_demo_bench.py",
+            "def run_suite(receipts):\n    return len(receipts)\n\n\n",
+            "",
+        )
+        self.assertIn("script-function-removed", self.fail_codes())
+
+    def test_review_note_hash_citation_and_heading_removal_fail(self):
+        self.add_benchmark_and_review_fixture()
+        receipt_hash = csd.sha256_bytes(b'{"receipt": true}\n')
+        self.edit("reviews/2026-12-30-demo-review.md", f"`{receipt_hash}`", "`withheld`")
+        self.assertIn("review-note-hash-claim", self.fail_codes())
+
+        self.edit("reviews/2026-12-30-demo-review.md", "## Findings\n\n", "")
+        self.assertIn("review-note-heading", self.fail_codes())
+        self.assertNotIn("report-heading", self.fail_codes())
+
+        self.edit("benchmarks/demo_bench/README.md", "## Result\n\n", "")
+        codes = self.fail_codes()
+        self.assertIn("review-note-heading", codes)
+        self.assertIn("review-note-hash-claim", codes)
+
+    def test_review_note_prose_edit_is_review_only(self):
+        self.add_benchmark_and_review_fixture()
+        self.edit(
+            "reviews/2026-12-30-demo-review.md",
+            "the gate outcome is demo-only.",
+            "the gate outcome is demo-only and still under review.",
+        )
+        self.assertEqual(set(), self.fail_codes())
+        self.assertIn("review-note-text", self.review_codes())
+
+    def test_review_note_records_reject_incomplete_fields(self):
+        self.add_benchmark_and_review_fixture()
+        complete = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        note_path = "reviews/2026-12-30-demo-review.md"
+        record = complete["reports"][note_path]
+        malformed = (
+            {key: value for key, value in record.items() if key != "headings"},
+            {**record, "claimed_hashes": "abc"},
+            {**record, "kind": "other"},
+            {**record, "kind": "experiment"},
+        )
+        for broken in malformed:
+            with self.subTest(record=broken):
+                raw = json.dumps({**complete, "reports": {**complete["reports"], note_path: broken}})
+                self.baseline_path.write_text(raw, encoding="utf-8")
+                code, stdout, stderr = self.run_cli("--strict")
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("reports", stderr)
+                self.assertEqual(self.baseline_path.read_text(encoding="utf-8"), raw)
+
+    def test_pre_v3_manifests_without_benchmark_and_review_groups_stay_valid(self):
+        self.add_benchmark_and_review_fixture()
+        for version in (1, 2):
+            with self.subTest(schema_version=version):
+                manifest = csd.build_baseline(self.root)
+                self.assertEqual(manifest["schema_version"], 3)
+                manifest["schema_version"] = version
+                for section in ("frozen_evidence", "reports", "scripts"):
+                    manifest[section] = {
+                        path: value
+                        for path, value in manifest[section].items()
+                        if not (path.startswith("benchmarks/") or path.startswith("reviews/"))
+                    }
+                if version == 1:
+                    manifest["frozen_evidence"] = {
+                        path: value for path, value in manifest["frozen_evidence"].items() if path.endswith(".json")
+                    }
+                    manifest["workflow"].pop("jobs", None)
+                    for step in manifest["workflow"]["steps"]:
+                        step.pop("job", None)
+                        step.pop("with.persist-credentials", None)
+                        if step.get("uses"):
+                            step["uses"] = f"{step['uses']} # v7.0.1"
+                self.baseline_path.write_text(
+                    json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+                )
+                code, stdout, stderr = self.run_cli("--strict")
+                self.assertEqual(code, 0, msg=stdout + stderr)
+
+                upgraded_code, upgraded_out, upgraded_err = self.run_cli("--write-baseline")
+                self.assertEqual(upgraded_code, 0, msg=upgraded_out + upgraded_err)
+                upgraded = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+                self.assertEqual(upgraded["schema_version"], 3)
+                self.assertIn("benchmarks/demo_bench/results.json", upgraded["frozen_evidence"])
+                self.assertIn("benchmarks/demo_bench/run_demo_bench.py", upgraded["scripts"])
+                self.assertIn("reviews/2026-12-30-demo-review.md", upgraded["reports"])
 
     def test_annotated_runner_constants_are_tracked_and_checked(self):
         self.edit(
@@ -576,7 +752,7 @@ class ScopeDriftTests(unittest.TestCase):
 
         # Schema v1 baseline (no workflow.jobs, .json-only frozen_evidence, flat steps with trailing
         # `# v7.0.1` comment on `uses` and no `with.persist-credentials`) must pass full CLI validation
-        # and upgrade cleanly to schema v2 on `--write-baseline`.
+        # and upgrade cleanly to the current schema on `--write-baseline`.
         fc_rel = "experiments/EXP-001/hamiltonians/model.fcidump"
         write_text(self.root, fc_rel, " &FCI NORB=2,NELEC=2,MS2=0,\n &END\n")
         v1 = csd.build_baseline(self.root)
@@ -601,7 +777,7 @@ class ScopeDriftTests(unittest.TestCase):
         code, stdout, stderr = self.run_cli("--write-baseline")
         self.assertEqual(code, 0, msg=stdout + stderr)
         upgraded = json.loads(self.baseline_path.read_text(encoding="utf-8"))
-        self.assertEqual(upgraded["schema_version"], 2)
+        self.assertEqual(upgraded["schema_version"], 3)
         self.assertIn(fc_rel, upgraded["frozen_evidence"])
         self.assertEqual(set(upgraded["workflow"]["jobs"]), {"validate", "extra"})
 
@@ -1179,6 +1355,19 @@ class ScopeDriftGitRefTests(unittest.TestCase):
         code, stdout, _ = self.run_cli()
         self.assertEqual(code, 1)
         self.assertIn("history-rewritten", stdout)
+
+    def test_missing_baseline_commit_adds_a_squash_diagnostic(self):
+        self.commit_baseline()
+        baseline = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        baseline["head_commit_at_generation"] = "0" * 40
+        self.baseline_path.write_text(
+            json.dumps(baseline, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+        )
+        code, stdout, _ = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("history-rewritten", stdout)
+        self.assertIn("history-squashed", stdout)
+        self.assertIn("--write-baseline --force", stdout)
 
 
 if __name__ == "__main__":
