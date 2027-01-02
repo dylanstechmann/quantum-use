@@ -72,6 +72,16 @@ jobs:
       - name: Verify EXP-003 circuits, noise engines, searches and data
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: python experiments/EXP-003/test_exp003.py -v
+      - name: Install microgrid Tier-0 benchmark dependencies
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: >-
+          python -m pip install --only-binary=:all: -r benchmarks/microgrid_tier0/requirements.txt
+      - name: Verify microgrid Tier-0 dispatch baselines and frozen receipt
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: python benchmarks/microgrid_tier0/test_microgrid_tier0.py -v
 
   # Keep job ID and Tier-0 setup step names stable for tools/check_scope_drift.py baseline continuity.
   validate-exp004-tier0:
@@ -100,3 +110,173 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: python experiments/EXP-004/test_exp004_tier1.py -v
+
+  # Trusted, additive pull-request check. It runs a checker extracted from the PR's base
+  # commit against the PR tree so the checker under review cannot certify itself. The
+  # existing `validate` job and its pinned scope step stay untouched for baseline continuity.
+  scope-trusted:
+    name: Trusted scope check (ubuntu-latest, Python 3.12)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository for the trusted scope check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python 3.12 for the trusted scope check
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Require full history for the trusted scope check
+        run: test "$(git --no-replace-objects rev-parse --is-shallow-repository)" = false
+      - name: Extract and validate the trusted base checker and baseline
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          trusted="$RUNNER_TEMP/scope-trusted"
+          mkdir -p "$trusted"
+          if ! printf '%s' "$PR_BASE_SHA" | grep -qxE '[0-9a-f]{40}'; then
+            echo "PR base SHA is not a full 40-character lowercase hex commit ID: '$PR_BASE_SHA'" >&2
+            exit 1
+          fi
+          if ! resolved="$(git --no-replace-objects rev-parse --verify --quiet "$PR_BASE_SHA^{commit}")"; then
+            echo "PR base SHA $PR_BASE_SHA is not a commit in this checkout" >&2
+            exit 1
+          fi
+          if [ "$resolved" != "$PR_BASE_SHA" ]; then
+            echo "PR base SHA $PR_BASE_SHA did not resolve to itself (got '$resolved')" >&2
+            exit 1
+          fi
+          git --no-replace-objects cat-file -e "$PR_BASE_SHA^{commit}"
+          if ! git --no-replace-objects merge-base --is-ancestor "$PR_BASE_SHA" "$GITHUB_SHA"; then
+            echo "PR base SHA $PR_BASE_SHA is not an ancestor of $GITHUB_SHA" >&2
+            exit 1
+          fi
+          git --no-replace-objects cat-file blob "$PR_BASE_SHA:tools/check_scope_drift.py" > "$trusted/check_scope_drift.py"
+          git --no-replace-objects cat-file blob "$PR_BASE_SHA:scope-baseline.json" > "$trusted/scope-baseline.json"
+          for file in "$trusted/check_scope_drift.py" "$trusted/scope-baseline.json"; do
+            if [ ! -s "$file" ]; then
+              echo "Extracted trusted file is empty: $file" >&2
+              exit 1
+            fi
+          done
+          base_schema="$(grep -m1 -E '^SCHEMA_VERSION = [0-9]+$' "$trusted/check_scope_drift.py" | sed -E 's/^SCHEMA_VERSION = //')"
+          head_schema="$(grep -m1 -E '^SCHEMA_VERSION = [0-9]+$' tools/check_scope_drift.py | sed -E 's/^SCHEMA_VERSION = //')"
+          if [ -z "$base_schema" ] || [ -z "$head_schema" ]; then
+            echo "Could not read SCHEMA_VERSION from the base or PR checker" >&2
+            exit 1
+          fi
+          python -I - "$trusted/scope-baseline.json" "$base_schema" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              baseline = json.load(handle)
+          version = baseline.get("schema_version")
+          if type(version) is not int or version not in (1, 2, 3):
+              raise SystemExit(f"trusted base baseline has unsupported schema_version {version!r}")
+          if not baseline.get("protected_files"):
+              raise SystemExit("trusted base baseline has an empty protected file inventory")
+          if str(version) != sys.argv[2]:
+              raise SystemExit(f"trusted base baseline schema {version} does not match the base checker {sys.argv[2]}")
+          print(f"Trusted base: checker schema {sys.argv[2]}, baseline schema {version}")
+          PY
+          printf '%s\n' "$base_schema" > "$trusted/base-schema"
+          printf '%s\n' "$head_schema" > "$trusted/head-schema"
+      - name: Run the trusted base checker against the pull request tree
+        run: |
+          set -uo pipefail
+          trusted="$RUNNER_TEMP/scope-trusted"
+          status=0
+          python -I "$trusted/check_scope_drift.py" --root . --baseline "$trusted/scope-baseline.json" > "$trusted/base-output" 2>&1 || status=$?
+          printf '%s\n' "$status" > "$trusted/base-status"
+          cat "$trusted/base-output"
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+            echo "Trusted base checker exited with unexpected status $status" >&2
+          fi
+      - name: Fail on trusted base findings except the one-time schema transition
+        run: |
+          set -euo pipefail
+          trusted="$RUNNER_TEMP/scope-trusted"
+          base_status="$(cat "$trusted/base-status")"
+          base_schema="$(cat "$trusted/base-schema")"
+          head_schema="$(cat "$trusted/head-schema")"
+          if ! printf '%s' "$base_status" | grep -qxE '[0-9]+'; then
+            echo "Trusted base checker status is not a number: '$base_status'" >&2
+            exit 1
+          fi
+          case "$base_status" in
+            0|1) ;;
+            *)
+              echo "Trusted base checker did not complete with status 0 or 1 (got $base_status):" >&2
+              cat "$trusted/base-output" >&2
+              exit 1
+              ;;
+          esac
+          awk '/^FAIL \(/ {section=1; next} /^REVIEW \(/ {section=0} section && /^  - \[/ {print}' "$trusted/base-output" > "$trusted/base-fails"
+          fail_count="$(wc -l < "$trusted/base-fails" | tr -d ' ')"
+          if [ "$base_status" = 0 ]; then
+            if [ "$fail_count" != 0 ]; then
+              echo "Trusted base checker exited 0 but listed $fail_count failure(s)" >&2
+              cat "$trusted/base-fails" >&2
+              exit 1
+            fi
+            echo "Trusted base checker: no failures."
+            exit 0
+          fi
+          if [ "$fail_count" = 0 ]; then
+            echo "Trusted base checker exited 1 without a parsed FAIL section:" >&2
+            cat "$trusted/base-output" >&2
+            exit 1
+          fi
+          base_baseline_schema="$(python -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["schema_version"])' "$trusted/scope-baseline.json")"
+          if [ "$base_status" = 1 ] && [ "$base_schema" = 2 ] && [ "$head_schema" = 3 ] && [ "$base_baseline_schema" = 2 ] && [ "$fail_count" = 1 ] && grep -qxE '  - \[checker-modified\] tools/check_scope_drift\.py: .+' "$trusted/base-fails"; then
+            echo "Bootstrap allowance: trusted base checker is schema 2, PR checker is schema 3, and the only failure is checker-modified for tools/check_scope_drift.py."
+            exit 0
+          fi
+          echo "Trusted base checker reported $fail_count failure(s):" >&2
+          cat "$trusted/base-fails" >&2
+          exit 1
+      - name: Validate the committed baseline and tree with the PR checker
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$GITHUB_SHA" | grep -qxE '[0-9a-f]{40}'; then
+            echo "github.sha is not a full 40-character lowercase hex commit ID: '$GITHUB_SHA'" >&2
+            exit 1
+          fi
+          python -I tools/check_scope_drift.py --root . --baseline-ref "$GITHUB_SHA"
+      - name: Require a clean strict check against the committed baseline
+        run: python -I tools/check_scope_drift.py --root . --strict
+      - name: Require the committed baseline to match a fresh generation
+        run: |
+          set -euo pipefail
+          trusted="$RUNNER_TEMP/scope-trusted"
+          regenerated="$trusted/regenerated-scope-baseline.json"
+          mkdir -p "$trusted"
+          rm -f -- "$regenerated"
+          python -I tools/check_scope_drift.py --root . --baseline "$regenerated" --write-baseline
+          python -I - "$regenerated" scope-baseline.json <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              regenerated = json.load(handle)
+          with open(sys.argv[2], encoding="utf-8") as handle:
+              committed = json.load(handle)
+          for baseline in (regenerated, committed):
+              baseline.pop("generated_at_utc", None)
+              baseline.pop("head_commit_at_generation", None)
+          if regenerated != committed:
+              differing = sorted(
+                  key for key in set(regenerated) | set(committed) if regenerated.get(key) != committed.get(key)
+              )
+              print("scope-baseline.json is stale; regenerate it and commit the result.", file=sys.stderr)
+              print("Differing top-level keys: " + ", ".join(differing), file=sys.stderr)
+              raise SystemExit(1)
+          print("scope-baseline.json matches a fresh generation (ignoring generated_at_utc and head_commit_at_generation).")
+          PY
