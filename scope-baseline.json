@@ -41,7 +41,7 @@
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
   },
   "generated_at_utc": "2027-01-02",
-  "head_commit_at_generation": "b81bd0551425bdef0be2c345567fabac668f1a83",
+  "head_commit_at_generation": "3e4264a97870623396542e158bcf98431dd767bc",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -62,6 +62,11 @@
       "execution": "noisy simulator",
       "project": "regen-workbench-cu2o2-model",
       "verdict": "worked-no-advantage"
+    },
+    "EXP-005": {
+      "execution": "noisy simulator",
+      "project": "microgrid-mail",
+      "verdict": "planned"
     }
   },
   "note": "Reviewed scope baseline for tools/check_scope_drift.py. Regenerate only after an intentional, reviewed scope change.",
@@ -83,12 +88,12 @@
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
     "AGENT_TOOLS.md": "c98affbddbe40e200c59ef0b8b29f8f2e4ac0c090d4d95549d9bad98e61edf7b",
-    "CANDIDATES.md": "26ab03dac12b96301e2a8a1d632a8311a10ee625de92ca43663fb51d57a0f8bf",
+    "CANDIDATES.md": "d6fb9aa954f563632a63977cf8acb26c084c8a40fd7807ef198a4a904bae2ffa",
     "CLAUDE.md": "f895f2168ac23576208e3a8a3028514940f22fa55b1a601afc25e97f027521bd",
-    "EXPERIMENTS.md": "134e5b35c50b274e3c90826acb6b5350b6e04e514f4ba11b1db5f3bf11c1f4da",
+    "EXPERIMENTS.md": "642b3bbdae71dab642f6450c9ac3cf31868c5f753cf060c74562a303ce1bd0a5",
     "EXPERIMENT_TEMPLATE.md": "c9db122b67fcc44796132cfb02a2cb1efaa31d5a253904a77d042961e10f69bd",
-    "README.md": "f4fac771210f19be0ed78a3f3228a8ef62226f373883876fd4150aaa4818ba43",
-    "ROADMAP.md": "757aa090e373765fc6986550b2c1eebff83dbbfee26748fbe4b835613e53da0c",
+    "README.md": "1e026721dfa8a30022afd30ebe0b65e4c067ad8506649326bfa0d7e5955fbb8c",
+    "ROADMAP.md": "08ff8142b558b0d6e3da5e1a6f8444b78252f1322b75621f65f492bbcbcbd18b",
     "benchmarks/microgrid_tier0/microgrid_data.json": "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
     "benchmarks/microgrid_tier0/microgrid_single.py": "8cadf94431e500360b525f545371bb6ca2ac77a5bbcb469afd3aaa4462a3af13",
     "benchmarks/microgrid_tier0/microgrid_uc.py": "55d481887a69bc1baf45db9dd9a550b7e9c0e4de14114dd24bd624ac92b2b481",
@@ -156,6 +161,7 @@
     "experiments/EXP-004/test_exp004_tier0.py": "015d8294d0832bf9260ea273ccf438d1c217e6be0cf90851da7ed2d835da5c53",
     "experiments/EXP-004/test_exp004_tier1.py": "06ef9e623767bd3af2ffd0b99af6c60c7d540ccc0ed34806369821b1e7533019",
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83",
+    "experiments/EXP-005.md": "09b47a252f9bd2e0d37d1c9619f9044e5f11e8df0ec69a66127d0513db75b411",
     "opencode.json": "4adcbc3354039e9d0369371a29145e92305024fd0d9119d519c7fe766956a7bb",
     "reviews/2026-10-10-initial-inventory.md": "2f19d64c68dff68080680bd34438540021419e4ab8e7603ea0b20bd808b61841",
     "reviews/2026-12-28-portfolio-bottleneck-review.md": "b50c9f3bfa6f38f95a6199b80a4661413938243ff508d535e8daafb6d2f46e05",
@@ -320,6 +326,39 @@
         "Exact full-Hilbert QWC-grouped shots for `1-sigma <= 1.6 mHa` (`5/5` seeds; `p_ro = 0` at `p_2q = 0`, `p_ro = 1e-3` with REM on exact noisy state at `p_2q = 1e-4`): `<= 10^6` (`cas4`), `<= 2 * 10^6` (`cas6`), `<= 5 * 10^6` (`cas8`), plus raw vs. REM readout bias and analytical QPE walk-operator counts"
       ],
       "verdict": "worked-no-advantage"
+    },
+    "experiments/EXP-005.md": {
+      "change_decision_length": 214,
+      "claimed_hashes": [
+        "2cd3dccdb1f7d607a4f8edf729bf42822880b27162121705366f822a789b6801",
+        "9dc94e3a45b20d5015701075c002c614f0d3d516da64c4281fabfbf2ea6bad04"
+      ],
+      "execution_type": "noisy simulator",
+      "headings": [
+        "Record",
+        "Project question and hypothesis",
+        "Method and execution",
+        "Preregistered analysis rules",
+        "Baseline and measurements",
+        "Results",
+        "Decision"
+      ],
+      "human_review": "not reviewed",
+      "limitations_length": 815,
+      "preregistered_text": {
+        "Hypothesis": "A 16-qubit QAOA at one fixed depth `p in {1,2,3}` may sample the exact ground energy of a reduced 4-microgrid x 4-hour one-hot pattern-selection QUBO on at least 5 of the 7 escalated instance blocks and at least 4 of 5 seeds at that same `p`, under both ideal and primary noisy Tier-1 simulation, at `4,096` shots per `(instance, p, seed)`. If no common depth clears that condition, the bounded encoding is not a useful pattern-selection primitive and the direction should be deferred rather than scaled up.",
+        "Success threshold": "The pilot passes only if one common depth `p in {1,2,3}` reaches the exact reduced-QUBO ground energy within `4,096` shots on `>= 5` of the `7` instances and on `>= 4` of the `5` fixed seeds for that instance set, under both the ideal run (`p_2q = 0`) and the primary noisy run (`p_2q = 1e-4`, `p_1q = 1e-5`, `p_ro = 1e-3` with exact readout error mitigation, REM). The same `p` must satisfy the condition across those instances and seeds; seeds are never aggregated into a pass, and reported ground samples must be 100% one-hot feasible with exact-arithmetic energy agreement `<= 1e-9 USD` against the enumerated table. The pilot must not claim full-instance feasibility, schedule optimality, or quantum advantage."
+      },
+      "project_decision": "unknown",
+      "sha256": "09b47a252f9bd2e0d37d1c9619f9044e5f11e8df0ec69a66127d0513db75b411",
+      "thresholds": [
+        "Exact reduced-QUBO ground energy sampled within `4,096` shots on `>= 5/7` instances and `>= 4/5` seeds for one common `p` under both ideal (`p_2q = 0`) and primary noisy (`p_2q = 1e-4`, `p_ro = 1e-3` REM) evaluation, with 100% one-hot-feasible reported ground samples and exact-arithmetic energy agreement `<= 1e-9 USD` against the enumerated table",
+        "`<= 1,800 s` wall per instance on Tier-1 local CPU with `0 s` queue time; no hardware-speed claim is made or implied",
+        "`<= 0.00 USD` marginal cloud or provider cost (Tier-1 local CPU only; no GPU, QPU, or Colab spend)",
+        "`>= 4/5` fixed seeds hit the exact ground energy per qualifying instance for the common `p`, and no seed is dropped or reweighted",
+        "`<= 4,096` shots per `(instance, p, seed)` and `<= 256` fixed-seed noisy trajectories per configuration"
+      ],
+      "verdict": "planned"
     },
     "reviews/2026-10-10-initial-inventory.md": {
       "claimed_hashes": [],
