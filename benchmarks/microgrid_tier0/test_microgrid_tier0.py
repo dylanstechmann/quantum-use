@@ -56,12 +56,12 @@ PARITY_ATOL = 1e-9
 RESULTS_PATH = BENCH_DIR / "results.json"
 REVIEW_NOTE_PATH = REPO_ROOT / "reviews" / "2027-01-01-microgrid-tier0-grounding.md"
 
-# Frozen-receipt expectations for the restored approved protocol with the all-failing-runs gate
-# reason, regenerated on a clean tree at commit 265b2b7. Update RESULTS_SHA256, RESULTS_BYTES and
-# FROZEN_COMMIT together with a new clean-tree receipt.
-RESULTS_SHA256 = "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d"
-RESULTS_BYTES = 107256
-FROZEN_COMMIT = "265b2b79368b7686bcf5321acfa8d819a2b72cf6"
+# Frozen-receipt expectations for the restored approved protocol with summary cross-check and
+# tightened reserve, regenerated on a clean tree at commit 77476cd. Update RESULTS_SHA256,
+# RESULTS_BYTES and FROZEN_COMMIT together with a new clean-tree receipt.
+RESULTS_SHA256 = "9dc94e3a45b20d5015701075c002c614f0d3d516da64c4281fabfbf2ea6bad04"
+RESULTS_BYTES = 107082
+FROZEN_COMMIT = "77476cdc2c8cdd43d65e29cff76c298f4aee3141"
 
 _MMG_CACHE: dict[tuple[str, int, int], dict] = {}
 _SINGLE_CACHE: dict[str, dict] | None = None
@@ -2398,9 +2398,9 @@ class TestFrozenReceipt(unittest.TestCase):
         self.assertIn("12 failing solver run(s) recorded", gate["reason"])
         self.assertIn("7 strict-unsolved run(s) recorded", gate["reason"])
         self.assertIn("7 MMG-UC instance(s) miss it", gate["reason"])
-        self.assertAlmostEqual(gate["worst_case_solve_time_s"], 125.2410159779829, places=9)
-        self.assertAlmostEqual(gate["worst_case_wall_time_s"], 126.1454350699787, places=9)
-        self.assertAlmostEqual(gate["worst_case_certified_gap_pct"], 3.9239843604725677, places=9)
+        self.assertAlmostEqual(gate["worst_case_solve_time_s"], 60.37637151099625, places=9)
+        self.assertAlmostEqual(gate["worst_case_wall_time_s"], 60.934095906006405, places=9)
+        self.assertAlmostEqual(gate["worst_case_certified_gap_pct"], 9.23489660421171, places=9)
 
         single_header = (
             "| Scenario | DP N=50 bug-fixed | DP N=400 bug-fixed | "
@@ -2567,7 +2567,7 @@ class TestFrozenReceipt(unittest.TestCase):
             for run in runs
             if run.get("pwl_approximation_gap_usd") is not None
         ]
-        self.assertEqual(len(mmg_pwl), 26)
+        self.assertEqual(len(mmg_pwl), 25)
         for label, pairs in (
             ("Single microgrid (12 MILP runs)", single_pwl),
             (f"MMG-UC ({len(mmg_pwl)} certified runs)", mmg_pwl),
