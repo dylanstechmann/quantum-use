@@ -192,10 +192,13 @@ jobs:
         run: |
           set -uo pipefail
           trusted="$RUNNER_TEMP/scope-trusted"
-          python -I "$trusted/check_scope_drift.py" --root . --baseline "$trusted/scope-baseline.json" > "$trusted/base-output" 2>&1
-          status=$?
+          status=0
+          python -I "$trusted/check_scope_drift.py" --root . --baseline "$trusted/scope-baseline.json" > "$trusted/base-output" 2>&1 || status=$?
           printf '%s\n' "$status" > "$trusted/base-status"
           cat "$trusted/base-output"
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+            echo "Trusted base checker exited with unexpected status $status" >&2
+          fi
       - name: Fail on trusted base findings except the one-time schema transition
         run: |
           set -euo pipefail

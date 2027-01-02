@@ -41,7 +41,7 @@
     "experiments/EXP-004/tier0_baseline.json": "a35212a522f244adde8478e7482bb5ce887bd0770e5acdbc142bfbee605f8c83"
   },
   "generated_at_utc": "2027-01-02",
-  "head_commit_at_generation": "77476cdc2c8cdd43d65e29cff76c298f4aee3141",
+  "head_commit_at_generation": "b81bd0551425bdef0be2c345567fabac668f1a83",
   "ledger": {
     "EXP-001": {
       "execution": "ideal simulator",
@@ -78,7 +78,7 @@
     ".claude/skills/web-research/SKILL.md": "ce38f7d2c27751f12091e61a309a18c65c06774d76d48fffa5ddb0f179ce8fb3",
     ".claude/skills/web-research/scripts/web.py": "7e76ea229f350c0a7f98bca910b8ffe0f9c4f213547aa0d876e3492f5b780d13",
     ".env.example": "19fb4075a08dc0ec8ff06ac1ad4e938e8023c37d1a158d1fe1687a1834d585cf",
-    ".github/workflows/validate.yml": "7a9d3fce55167b95a1c182cb4ba5572e0b32b7c23cdaa96b6a825b28e061bbfc",
+    ".github/workflows/validate.yml": "57a495c4be66fb7594b2016bf2868dcf73f6ce9a887b74bb3ec5a1474af3498f",
     ".gitignore": "a5b2f0a4d46e34382ae12acd55a9857bea171bc12eaf50b61d61d11ebab78718",
     ".mcp.json": "71c0639c16d46c9b8c1599872aaef46f39c37ff9be17bb17151d0a0a40fac314",
     "AGENTS.md": "f4689bc45b6cc0c3a7e594210f075ee8cbbbbabaaa4e7d358510af5886133fc6",
@@ -162,7 +162,7 @@
     "reviews/2027-01-01-microgrid-tier0-grounding.md": "f561e9387564a37cff1d4bb73b65ebde324a06a62f6faf530eb1464271ae9b54",
     "tests/test_export_ledger_summary.py": "5c8a6958a959b6eafb040af7e907624ed7f810cb61984f4b883e98ec7a941513",
     "tests/test_scope_drift.py": "c826857194df6b83d1e818903b13eb09cc1bf1dba55f1f8f313a7a2b77411e0d",
-    "tests/test_scope_trusted_workflow.py": "f4c8b778779a5d49dda71a2a4702e4cd0eb6627f56a9539fe25289011e1c2ecc",
+    "tests/test_scope_trusted_workflow.py": "d82b0e4aa46dfedee0bc25645f73b90da0c604cae7470ea3caec67f7193c7883",
     "tests/test_validate_experiments.py": "21063302d8dc998bda261d5ef1c7efc2e57dd516b05f50a11ebcdcbf24783d2e",
     "tools/check_scope_drift.py": "19bac66a82d70e0e8dd23d17150c1623694c9e67fdd37df32518e324f2c530e7",
     "tools/export_ledger_summary.py": "4017ca1e754fee7f5b073094cfc2f6bdc74265d787117f45576b35acd1a81fa8",
@@ -1769,7 +1769,7 @@
       "skip_markers": 2
     },
     "tests/test_scope_trusted_workflow.py": {
-      "assertions": 60,
+      "assertions": 68,
       "methods": [
         "test_job_is_additive_and_pull_request_only",
         "test_no_write_permissions",
@@ -1780,6 +1780,8 @@
         "test_pr_checker_uses_full_sha_without_strict",
         "test_regeneration_compares_everything_but_timestamps",
         "test_existing_validate_job_is_untouched",
+        "test_run_step_captures_expected_exit_one_under_bash_e",
+        "test_run_step_script_does_not_abort_on_exit_one",
         "test_clean_base_check_passes",
         "test_narrow_bootstrap_allowance_accepts_the_one_failure",
         "test_allowance_rejects_a_second_failure",
@@ -2086,7 +2088,7 @@
       {
         "job": "scope-trusted",
         "name": "Run the trusted base checker against the pull request tree",
-        "run": "set -uo pipefail\ntrusted=\"$RUNNER_TEMP/scope-trusted\"\npython -I \"$trusted/check_scope_drift.py\" --root . --baseline \"$trusted/scope-baseline.json\" > \"$trusted/base-output\" 2>&1\nstatus=$?\nprintf '%s\\n' \"$status\" > \"$trusted/base-status\"\ncat \"$trusted/base-output\""
+        "run": "set -uo pipefail\ntrusted=\"$RUNNER_TEMP/scope-trusted\"\nstatus=0\npython -I \"$trusted/check_scope_drift.py\" --root . --baseline \"$trusted/scope-baseline.json\" > \"$trusted/base-output\" 2>&1 || status=$?\nprintf '%s\\n' \"$status\" > \"$trusted/base-status\"\ncat \"$trusted/base-output\"\nif [ \"$status\" -ne 0 ] && [ \"$status\" -ne 1 ]; then\necho \"Trusted base checker exited with unexpected status $status\" >&2\nfi"
       },
       {
         "job": "scope-trusted",

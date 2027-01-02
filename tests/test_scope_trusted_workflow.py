@@ -22,6 +22,7 @@ CHECKER = "tools/check_scope_drift.py"
 BASELINE = "scope-baseline.json"
 CHECKOUT_SHA = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 SETUP_PYTHON_SHA = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+RUN_STEP = "Run the trusted base checker against the pull request tree"
 GATE_STEP = "Fail on trusted base findings except the one-time schema transition"
 BASELINE_STEP = "Require the committed baseline to match a fresh generation"
 
@@ -108,7 +109,7 @@ def _script_env(tmp, extra=None):
 
 def _run_script(script, tmp, extra_env=None):
     return subprocess.run(
-        ["bash", "-c", script],
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         cwd=str(tmp),
         env=_script_env(tmp, extra_env),
         capture_output=True,
@@ -229,6 +230,7 @@ class GateSimulationTests(unittest.TestCase):
     def setUp(self):
         text = _read_workflow_text()
         job = _job_block(text, "scope-trusted")
+        self.run_script = _step_run_script(_step_block(job, RUN_STEP))
         self.gate_script = _step_run_script(_step_block(job, GATE_STEP))
         self.tmp_manager = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp_manager.cleanup)
@@ -259,6 +261,31 @@ class GateSimulationTests(unittest.TestCase):
             "REVIEW (1):\n"
             "  - [file-changed] README.md: changed since baseline\n"
             "Result: 1 failure(s), 1 review item(s).\n"
+        )
+
+    def test_run_step_captures_expected_exit_one_under_bash_e(self):
+        _write(
+            self.trusted / "check_scope_drift.py",
+            "import sys\n"
+            "print('FAIL (1):')\n"
+            "print('  - [checker-modified] tools/check_scope_drift.py: changed')\n"
+            "print('checker-stderr-sentinel', file=sys.stderr)\n"
+            "sys.exit(1)\n",
+        )
+        result = _run_script(self.run_script, self.tmp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.trusted / "base-status").read_text(encoding="utf-8").strip(), "1")
+        output = (self.trusted / "base-output").read_text(encoding="utf-8")
+        self.assertIn("FAIL (1):", output)
+        self.assertIn("checker-stderr-sentinel", output)
+        self.assertIn("FAIL (1):", result.stdout)
+        self.assertIn("checker-stderr-sentinel", result.stdout)
+
+    def test_run_step_script_does_not_abort_on_exit_one(self):
+        self.assertIn("status=0", self.run_script)
+        self.assertRegex(
+            self.run_script,
+            r"python -I \"\$trusted/check_scope_drift\.py\"[^\n]*\|\| status=\$\?",
         )
 
     def test_clean_base_check_passes(self):
