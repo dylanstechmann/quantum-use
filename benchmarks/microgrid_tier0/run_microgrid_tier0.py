@@ -1535,6 +1535,96 @@ def _require_consistent_certification(record: dict[str, Any], label: str) -> Non
     )
 
 
+_MMG_SUMMARY_MIRROR_FIELDS = (
+    "solver",
+    "status",
+    "optimal",
+    "has_incumbent",
+    "exact_nonlinear_cost_usd",
+    "certified_nonlinear_gap_pct",
+    "solver_mip_gap_pct",
+    "solve_time_s",
+    "wall_time_s",
+    "gap_meets_target",
+    "latency_meets_target",
+    "meets_gate_target",
+)
+
+
+def _require_summary_matches_run(summary: dict[str, Any], run: dict[str, Any], label: str) -> None:
+    """Fail closed unless a grid summary record exactly mirrors its detailed solver run.
+
+    The summary fields are what the pre-committed gate consumes, so a receipt that rewrites them
+    (or the gate) while leaving ``mmg_uc.runs`` untouched must be rejected. In addition to the
+    mirrored scalars, the summary gap is re-derived from the summary incumbent cost and the
+    detailed run's own dual/best bound (CP-SAT ``best_bound_usd`` is mapped to
+    ``mip_dual_bound_usd``), so a summary cannot claim a bound it does not have.
+    """
+    for field in _MMG_SUMMARY_MIRROR_FIELDS:
+        _require(field in summary, f"{label}: summary is missing required field {field!r}")
+        _require(field in run, f"{label}: matching detailed run is missing field {field!r}")
+    _require(
+        str(summary["solver"]) == str(run["solver"]),
+        f"{label}: summary solver {summary['solver']!r} != detailed run solver {run['solver']!r}",
+    )
+    for field in _MMG_SUMMARY_MIRROR_FIELDS:
+        _require(
+            summary[field] == run[field],
+            f"{label}: summary {field} {summary[field]!r} != detailed run {run[field]!r}",
+        )
+    expected_gap, expected_status = certification_status_of(run)
+    _require(
+        str(run.get("certification_status", "")) == expected_status,
+        f"{label}: detailed run certification_status is inconsistent with its cost and bound",
+    )
+    summary_gap = summary["certified_nonlinear_gap_pct"]
+    if expected_gap is None:
+        _require(
+            summary_gap is None,
+            f"{label}: summary gap must be null when the detailed run has no certified gap",
+        )
+    else:
+        _require(
+            summary_gap is not None
+            and math.isclose(float(summary_gap), expected_gap, rel_tol=1e-9, abs_tol=1e-12),
+            f"{label}: summary gap {summary_gap!r} does not follow from the incumbent cost and "
+            f"detailed run bound ({expected_gap!r})",
+        )
+
+
+def _validate_mmg_summary_crosscheck(
+    mmg_section: dict[str, Any], runs_by_key: dict[tuple[int, int, int, str], dict[str, Any]]
+) -> None:
+    """Require every grid summary solver record to have exactly one matching detailed run."""
+    seen: set[tuple[int, int, int, str]] = set()
+    for point in mmg_section["grid"]:
+        for item in point["instance_results"]:
+            for record in item.get("solvers", []):
+                _require(isinstance(record, dict), "mmg_uc summary solver record must be an object")
+                solver = record.get("solver")
+                _require(
+                    isinstance(solver, str) and bool(solver),
+                    f"mmg_uc summary solver identity must be a non-empty string, got {solver!r}",
+                )
+                key = (
+                    int(point["n_microgrids"]),
+                    int(point["horizon_hours"]),
+                    int(item["seed"]),
+                    solver,
+                )
+                label = f"mmg_uc summary solver {solver!r} M={key[0]} T={key[1]} seed={key[2]}"
+                _require(key not in seen, f"{label}: duplicate summary solver record")
+                seen.add(key)
+                run = runs_by_key.get(key)
+                _require(run is not None, f"{label}: no matching detailed mmg_uc.runs entry")
+                _require_summary_matches_run(record, run, label)
+    missing = sorted(set(runs_by_key) - seen)
+    _require(
+        not missing,
+        f"mmg_uc.runs entries have no matching summary solver record: {missing}",
+    )
+
+
 def verify_receipt_object(existing: dict[str, Any]) -> None:
     """Validate receipt envelope, hashes, config constants, full coverage, and recompute the gate."""
     schema_version = existing.get("schema_version")
@@ -1823,6 +1913,7 @@ def verify_receipt_object(existing: dict[str, Any]) -> None:
                     "pre-committed criterion",
                 )
 
+    runs_by_key: dict[tuple[int, int, int, str], dict[str, Any]] = {}
     for run in mmg_section["runs"]:
         _require_consistent_certification(
             run,
@@ -1835,6 +1926,15 @@ def verify_receipt_object(existing: dict[str, Any]) -> None:
             f"T={run.get('horizon_hours')} seed={run.get('seed')} gate flags do not follow the "
             "pre-committed criterion",
         )
+        key = (
+            int(run["n_microgrids"]),
+            int(run["horizon_hours"]),
+            int(run["seed"]),
+            str(run["solver"]),
+        )
+        _require(key not in runs_by_key, f"mmg_uc.runs contains a duplicate key: {key}")
+        runs_by_key[key] = run
+    _validate_mmg_summary_crosscheck(mmg_section, runs_by_key)
 
     recomputed = evaluate_gate(single_section, mmg_section)
     gate = existing.get("gate")

@@ -29,10 +29,11 @@ Constraints:
   requirement is rounded up (``ceil``) to the 0.1 kW power grid so continuous HiGHS, integer
   CP-SAT and the verifier apply the same conservative value. The additional battery headroom is
   ``p_dis_avail_{m,t} = min(max(0, pmax_batt_m - p_dis_{m,t}),
-  max(0, soc_{m,t} - soc_min) * es_m * eta_dis)``: it subtracts the concurrent discharge already
-  used in that hour and is capped by the energy stored above ``soc_min`` for one hour. It is
-  linearized in the MILP as an auxiliary variable bounded above by both terms, so the model can
-  never overstate availability or double-count discharge already serving load.
+  max(0, (soc_{m,t} - soc_min) * es_m * eta_dis - p_dis_{m,t}))``: it subtracts the concurrent
+  discharge already used in that hour from both the power rating and the energy stored above
+  ``soc_min`` for one hour, so the reserve plus concurrent discharge can never exceed the stored
+  energy. It is linearized in the MILP as an auxiliary variable bounded above by both terms, so
+  the model can never overstate availability or double-count discharge already serving load.
 
 Pre-committed definitions where the plan sketch is ambiguous (choose + document)
 -------------------------------------------------------------------------------
@@ -568,16 +569,18 @@ def battery_discharge_availability_kw(
 ) -> np.ndarray:
     """Per-hour *additional* discharge headroom (shape (M, T)).
 
-    ``min(pmax_batt - p_dis, (soc - soc_min) * es * eta_dis)``: the power rating that is not
-    already being discharged this hour, capped by the energy stored above ``soc_min``. Because the
-    second term is floored at zero and ``p_dis <= pmax_batt`` is verified separately, the
-    availability can never be counted twice against the same kW of battery output.
+    ``min(pmax_batt - p_dis, (soc - soc_min) * es * eta_dis - p_dis)``: the power rating that is
+    not already being discharged this hour, capped by the energy stored above ``soc_min`` after
+    the concurrent discharge has been taken out. Both terms are floored at zero, so
+    ``p_dis + availability <= min(pmax_batt, (soc - soc_min) * es * eta_dis)`` and the availability
+    can never be counted twice against the same kW of battery output or the remaining hour energy.
     """
     soc = np.asarray(soc, dtype=np.float64)
     p_dis = np.asarray(p_dis, dtype=np.float64)
     energy_above_min_kwh = np.maximum(0.0, soc[:, :-1] - inst.soc_min) * inst.es_kwh[:, None]
+    energy_headroom = np.maximum(0.0, energy_above_min_kwh * inst.eta_dis - p_dis)
     power_headroom = np.maximum(0.0, inst.pmax_batt_kw[:, None] - p_dis)
-    return np.minimum(power_headroom, energy_above_min_kwh * inst.eta_dis)
+    return np.minimum(power_headroom, energy_headroom)
 
 
 def verify_mmg_uc_solution(
@@ -876,11 +879,11 @@ def solve_mmg_uc_highs(
             _add_row(((i_ch, 1.0), (i_z, -pmax_b)), -np.inf, 0.0)
             _add_row(((i_dis, 1.0), (i_z, pmax_b)), -np.inf, pmax_b)
             # Extra discharge headroom, never double counted:
-            #   p_dis_avail <= pmax_batt - p_dis   and
-            #   p_dis_avail <= (soc - soc_min) * es * eta_dis
+            #   p_dis_avail + p_dis <= pmax_batt   and
+            #   p_dis_avail + p_dis <= (soc - soc_min) * es * eta_dis
             _add_row(((i_avail, 1.0), (i_dis, 1.0)), -np.inf, pmax_b)
             _add_row(
-                ((i_avail, 1.0), (_s_idx(m, t), -es_m * inst.eta_dis)),
+                ((i_avail, 1.0), (i_dis, 1.0), (_s_idx(m, t), -es_m * inst.eta_dis)),
                 -np.inf,
                 -es_m * inst.eta_dis * inst.soc_min,
             )
@@ -1153,10 +1156,10 @@ def solve_mmg_uc_cpsat(
         su_ramp = max(dg_min, ramp)
         q_max = int(math.ceil((float(inst.dg_a[m]) * float(inst.dg_max_kw[m]) ** 2 + 1.0) * scale_usd))
         # Extra discharge headroom above what is already discharged this hour. s_row stores
-        # energy in 1/900 kWh units (es * scale_kw * soc_denom = es * 900), while av is in
-        # 0.1 kW (0.1 kWh/h = 90 energy units): 90 * av <= eta_dis * (s_row - soc_min * es * 900).
-        # With the model's fixed eta_dis = 0.9 this is exactly
-        #   100 * av <= s_row - soc_min * es * 900, plus av + p_dis <= pmax.
+        # energy in 1/900 kWh units (es * scale_kw * soc_denom = es * 900), while av and dis are
+        # in 0.1 kW (0.1 kWh/h = 90 energy units): 90 * (av + dis) <= eta_dis * (s_row - soc_min
+        # * es * 900). With the model's fixed eta_dis = 0.9 this is exactly
+        #   100 * (av + dis) <= s_row - soc_min * es * 900, plus av + dis <= pmax.
         avail_offset = int(round(float(inst.es_kwh[m]) * scale_kw * soc_denom * inst.soc_min))
 
         s_row = [model.new_int_var(e_init, e_init, f"e_{m}_0")]
@@ -1209,7 +1212,7 @@ def solve_mmg_uc_cpsat(
             model.add(s_row[t + 1] - s_row[t] == eta_ch_num * ch - eta_dis_inv_num * dis)
             model.add(ch <= pmax_b * z)
             model.add(dis <= pmax_b * (1 - z))
-            model.add(100 * av <= s_row[t] - avail_offset)
+            model.add(100 * (av + dis) <= s_row[t] - avail_offset)
             model.add(av + dis <= pmax_b)
             model.add(dg >= dg_min * u)
             model.add(dg <= dg_max * u)

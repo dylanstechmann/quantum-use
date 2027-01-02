@@ -12,12 +12,8 @@ Frozen-receipt checks pin ``results.json`` by SHA-256 and canonical bytes, verif
 provenance, config constants, gate outcome, and rendered review-note tables, exercise
 ``runner.main(["--verify-receipt", ...])`` against the frozen, tampered, and malformed
 inputs, and replay the single-microgrid and M=1/M=4 MMG-UC seed-0 solves using the
-configured (not hardcoded) time limits and solver settings.
-
-``FROZEN_RECEIPT_PENDING_REGENERATION`` guards the frozen-receipt class. It is ``False``
-for the committed restored-protocol receipt (generated at commit ``265b2b7`` on a clean
-tree); a receipt that has not yet been regenerated must set it back to ``True`` rather
-than deleting or weakening these checks.
+configured (not hardcoded) time limits and solver settings. These checks always execute;
+a receipt that has not yet been regenerated fails them rather than being skipped.
 """
 
 from __future__ import annotations
@@ -62,16 +58,10 @@ REVIEW_NOTE_PATH = REPO_ROOT / "reviews" / "2027-01-01-microgrid-tier0-grounding
 
 # Frozen-receipt expectations for the restored approved protocol with the all-failing-runs gate
 # reason, regenerated on a clean tree at commit 265b2b7. Update RESULTS_SHA256, RESULTS_BYTES and
-# FROZEN_COMMIT together with a new clean-tree receipt; FROZEN_RECEIPT_PENDING_REGENERATION stays
-# False only while they agree.
+# FROZEN_COMMIT together with a new clean-tree receipt.
 RESULTS_SHA256 = "dcb862ce919e8d4080e95c55db0a8f28154ff89593d928c007dd8f6d512f7f0d"
 RESULTS_BYTES = 107256
 FROZEN_COMMIT = "265b2b79368b7686bcf5321acfa8d819a2b72cf6"
-FROZEN_RECEIPT_PENDING_REGENERATION = False
-_pending_receipt = unittest.skipIf(
-    FROZEN_RECEIPT_PENDING_REGENERATION,
-    "frozen results.json predates the current protocol; regenerate it in a clean-tree receipt commit",
-)
 
 _MMG_CACHE: dict[tuple[str, int, int], dict] = {}
 _SINGLE_CACHE: dict[str, dict] | None = None
@@ -979,17 +969,24 @@ class TestMmgUcVerifier(unittest.TestCase):
             uc.verify_mmg_uc_solution(faulting, _synth_solution(faulting))
 
     def test_reserve_availability_never_double_counts_discharge(self) -> None:
-        """avail = min(pmax - p_dis, energy) so p_dis + avail can never exceed the power rating."""
+        """avail = min(pmax - p_dis, energy - p_dis) so p_dis + avail never exceeds either cap."""
         inst = copy.deepcopy(self.inst)
         soc = np.tile(inst.soc_init[:, None], (1, inst.horizon_hours + 1))
         energy_avail = np.maximum(0.0, soc[:, :-1] - inst.soc_min) * inst.es_kwh[:, None] * inst.eta_dis
         for p_dis_kw in (0.0, 10.0, 25.0):
             p_dis = np.full((inst.n_microgrids, inst.horizon_hours), p_dis_kw)
             avail = uc.battery_discharge_availability_kw(inst, soc, p_dis)
-            expected = np.minimum(np.maximum(0.0, inst.pmax_batt_kw[:, None] - p_dis), energy_avail)
+            expected = np.minimum(
+                np.maximum(0.0, inst.pmax_batt_kw[:, None] - p_dis),
+                np.maximum(0.0, energy_avail - p_dis),
+            )
             self.assertTrue(np.allclose(avail, expected), p_dis_kw)
             self.assertTrue(
                 np.all(p_dis + avail <= inst.pmax_batt_kw[:, None] + 1e-12),
+                p_dis_kw,
+            )
+            self.assertTrue(
+                np.all(p_dis + avail <= energy_avail + 1e-12),
                 p_dis_kw,
             )
         full = np.full((inst.n_microgrids, inst.horizon_hours), 25.0)
@@ -1002,6 +999,36 @@ class TestMmgUcVerifier(unittest.TestCase):
         low_energy = 0.02 * inst.es_kwh[:, None] * inst.eta_dis * np.ones((1, inst.horizon_hours))
         self.assertTrue(np.allclose(low_avail, low_energy))
         self.assertTrue(np.all(low_avail < inst.pmax_batt_kw[:, None]))
+
+    def test_reserve_availability_reduced_by_concurrent_discharge_under_energy_cap(self) -> None:
+        """Near soc_min, concurrent discharge must reduce reserve below the remaining energy."""
+        inst = copy.deepcopy(self.inst)
+        soc = np.full((inst.n_microgrids, inst.horizon_hours + 1), inst.soc_min + 0.02)
+        energy_avail = 0.02 * inst.es_kwh[:, None] * inst.eta_dis
+        idle = uc.battery_discharge_availability_kw(
+            inst, soc, np.zeros((inst.n_microgrids, inst.horizon_hours))
+        )
+        p_dis = np.full((inst.n_microgrids, inst.horizon_hours), 1.0)
+        discharged = uc.battery_discharge_availability_kw(inst, soc, p_dis)
+        self.assertTrue(np.allclose(idle, energy_avail))
+        self.assertTrue(np.allclose(discharged, energy_avail - 1.0))
+        self.assertTrue(np.all(p_dis + discharged <= energy_avail + 1e-12))
+        # At the energy rating no reserve remains even though the power rating is much larger.
+        p_dis_full = np.full((inst.n_microgrids, inst.horizon_hours), float(energy_avail[0, 0]))
+        self.assertTrue(
+            np.allclose(
+                uc.battery_discharge_availability_kw(inst, soc, p_dis_full), 0.0, atol=1e-12
+            )
+        )
+
+    def test_reserve_availability_reduced_by_concurrent_discharge_under_power_cap(self) -> None:
+        """At high SOC the power rating binds, and concurrent discharge still subtracts from it."""
+        inst = copy.deepcopy(self.inst)
+        soc = np.full((inst.n_microgrids, inst.horizon_hours + 1), inst.soc_max)
+        p_dis = np.full((inst.n_microgrids, inst.horizon_hours), 20.0)
+        avail = uc.battery_discharge_availability_kw(inst, soc, p_dis)
+        self.assertTrue(np.allclose(avail, inst.pmax_batt_kw[:, None] - p_dis))
+        self.assertTrue(np.all(p_dis + avail <= inst.pmax_batt_kw[:, None] + 1e-12))
 
     def test_rejects_reserve_built_on_already_discharged_power(self) -> None:
         """A schedule that discharges at the rating cannot also claim that power as reserve."""
@@ -1370,24 +1397,30 @@ class TestGateSemantics(unittest.TestCase):
     def test_one_solver_meeting_prevents_escalation(self) -> None:
         receipt = _synthetic_receipt()
         point = next(p for p in receipt["mmg_uc"]["grid"] if p["run_cpsat"] and p["horizon_hours"] == 24)
-        point["instance_results"][0] = self._instance_point(
-            solver_gaps=[0.8, 0.2], solver_times=[1.0, 1.0], run_cpsat=True
+        item = point["instance_results"][0]
+        for solver, gap in (("scipy_highs_milp", 0.8), ("ortools_cpsat", 0.2)):
+            summary = next(s for s in item["solvers"] if s["solver"] == solver)
+            run = next(
+                r
+                for r in receipt["mmg_uc"]["runs"]
+                if r["n_microgrids"] == point["n_microgrids"]
+                and r["horizon_hours"] == point["horizon_hours"]
+                and r["seed"] == item["seed"]
+                and r["solver"] == solver
+            )
+            run["certified_nonlinear_gap_pct"] = gap
+            run["mip_dual_bound_usd"] = float(run["exact_nonlinear_cost_usd"]) * (1.0 - gap / 100.0)
+            runner._with_gate_targets(run)
+            for field in _MMG_SUMMARY_FIELDS:
+                summary[field] = run[field]
+        item["instance_meets_target"] = bool(
+            any(record["meets_gate_target"] for record in item["solvers"])
         )
-        for run in receipt["mmg_uc"]["runs"]:
-            if (
-                run["n_microgrids"] == point["n_microgrids"]
-                and run["horizon_hours"] == point["horizon_hours"]
-                and run["seed"] == 0
-                and run["solver"] == "scipy_highs_milp"
-            ):
-                run["certified_nonlinear_gap_pct"] = 0.8
-                run["mip_dual_bound_usd"] = float(run["exact_nonlinear_cost_usd"]) * (1.0 - 0.008)
-                runner._with_gate_targets(run)
         gate = runner.evaluate_gate(receipt["single_microgrid"], receipt["mmg_uc"])
         self.assertFalse(gate["escalation_triggered"])
         self.assertEqual(gate["mmg_instance_escalations"], [])
         self.assertEqual(gate["outcome"], "classically_solved")
-        self.assertEqual(point["instance_results"][0]["instance_meets_target"], True)
+        self.assertEqual(item["instance_meets_target"], True)
         self.assertEqual(len(gate["failing_solver_runs"]), 1)
         receipt["gate"] = gate
         runner.verify_receipt_object(receipt)
@@ -1534,6 +1567,65 @@ class TestCoverageValidation(unittest.TestCase):
         run["meets_gate_target"] = True
         self._assert_rejected(payload)
 
+    def test_forged_summary_solvers_rejected_even_with_classical_gate(self) -> None:
+        """Rewriting summary records and the gate cannot hide failing detailed solver runs."""
+        payload = _synthetic_receipt()
+        point = next(
+            p for p in payload["mmg_uc"]["grid"] if not p["run_cpsat"] and p["horizon_hours"] > 24
+        )
+        item = point["instance_results"][0]
+        run = next(
+            r
+            for r in payload["mmg_uc"]["runs"]
+            if r["n_microgrids"] == point["n_microgrids"]
+            and r["horizon_hours"] == point["horizon_hours"]
+            and r["seed"] == item["seed"]
+            and r["solver"] == "scipy_highs_milp"
+        )
+        # A legitimate failing detailed run, mirrored by its summary, makes the receipt escalate.
+        run["certified_nonlinear_gap_pct"] = 0.9
+        run["mip_dual_bound_usd"] = float(run["exact_nonlinear_cost_usd"]) * (1.0 - 0.009)
+        runner._with_gate_targets(run)
+        summary = item["solvers"][0]
+        for field in _MMG_SUMMARY_FIELDS:
+            summary[field] = run[field]
+        item["instance_meets_target"] = False
+        point["family_solved_all_seeds"] = False
+        point["all_instances_meet_target"] = False
+        payload["gate"] = runner.evaluate_gate(payload["single_microgrid"], payload["mmg_uc"])
+        self.assertEqual(
+            payload["gate"]["outcome"], "bottleneck_requires_exp005_preregistration"
+        )
+        runner.verify_receipt_object(payload)
+
+        # Forge only the summary and the gate to classically_solved; detailed runs stay failing.
+        summary["certified_nonlinear_gap_pct"] = 0.01
+        runner._with_gate_targets(summary)
+        item["instance_meets_target"] = True
+        point["family_solved_all_seeds"] = True
+        point["all_instances_meet_target"] = True
+        payload["gate"] = runner.evaluate_gate(payload["single_microgrid"], payload["mmg_uc"])
+        self.assertEqual(payload["gate"]["outcome"], "classically_solved")
+        with self.assertRaises(ValueError) as ctx:
+            runner.verify_receipt_object(payload)
+        self.assertIn("summary", str(ctx.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "forged-summary.json"
+            runner.write_new_bytes(path, runner.render_results_json_bytes(payload))
+            self.assertEqual(runner.main(["--verify-receipt", str(path)]), 1)
+
+    def test_missing_summary_solver_record_rejected(self) -> None:
+        payload = _synthetic_receipt()
+        payload["mmg_uc"]["grid"][0]["instance_results"][0]["solvers"].pop()
+        self._assert_rejected(payload)
+
+    def test_extra_summary_solver_record_rejected(self) -> None:
+        payload = _synthetic_receipt()
+        solvers = payload["mmg_uc"]["grid"][0]["instance_results"][0]["solvers"]
+        solvers.append(copy.deepcopy(solvers[0]))
+        self._assert_rejected(payload)
+
     def test_gate_recompute_mismatch_rejected(self) -> None:
         payload = _synthetic_receipt()
         payload["gate"]["escalation_triggered"] = True
@@ -1611,10 +1703,12 @@ class TestFailureRecords(unittest.TestCase):
                         "certified_nonlinear_gap_pct": None,
                         "certification_status": "no_incumbent",
                         "exact_nonlinear_cost_usd": None,
+                        "solver_mip_gap_pct": None,
                         "gap_meets_target": False,
                         "latency_meets_target": False,
                         "meets_gate_target": False,
                         "solve_time_s": None,
+                        "wall_time_s": float(failed["wall_time_s"]),
                     }
                 )
         point["family_solved_all_seeds"] = bool(
@@ -2211,7 +2305,6 @@ class TestRunnerGuards(unittest.TestCase):
             runner.verify_receipt_object(payload)
 
 
-@_pending_receipt
 class TestFrozenReceipt(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
